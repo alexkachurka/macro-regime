@@ -8,6 +8,10 @@ from bisect import bisect_right
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent
+# Neon CLI writes .env.local (or an existing .env); deployment env takes precedence.
+from dotenv import load_dotenv
+load_dotenv(ROOT / '.env.local', override=False)
+load_dotenv(ROOT / '.env', override=False)
 DB = os.getenv('DATABASE_URL')
 SQLITE = os.getenv('SQLITE_PATH', str(ROOT / 'macro.sqlite3'))
 FRED = {'oil':'DCOILBRENTEU','yield':'DGS2','vix':'VIXCLS','vix3m':'VXVCLS','hy':'BAMLH0A0HYM2','sp500':'SP500'}

@@ -26,3 +26,16 @@ See expandable methodology in UI or `signals()` in `main.py`. Equal weight. At l
 5. Do not commit credentials or market data to the repository. Check provider terms for storage/redistribution (notably the ICE high-yield series); keep the dashboard private if required. Only use an authorized breadth feed.
 
 Render's free local filesystem is ephemeral; do not rely on SQLite there. The app requires DATABASE_URL on Render. Free plans have quotas and may change. The web service and database are external services; this repository does not itself provision Neon.
+
+## Neon CLI setup
+Run locally in the repository root with Node.js and Python 3.11+ installed:
+```sh
+npm i -g neon@latest
+neon init -y --org-id org-wandering-fire-98535263 --project-id restless-butterfly-39393909 --branch production --services postgres
+neon deploy
+python3 -m pip install -r requirements.txt
+npm run build
+npm run test:neon
+npm start
+```
+If global installation is unavailable, use `npx neon@latest` instead of `neon`. Complete browser login if prompted. The CLI links your existing project, generates neon.ts, and supplies DATABASE_URL in .env.local or .env. The Python app loads both files without overriding environment variables. Do not commit .env files. The smoke test refuses to use SQLite by default; it checks actual PostgreSQL connectivity, creates/upserts/reads a temporary observation, starts the app's HTTP handler and verifies /api/data, and removes the temporary rows. For offline testing only: `npm run test:sqlite`. The build command compiles Python and runs unit tests; the frontend is static HTML and has no bundler.

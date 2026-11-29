@@ -4,3 +4,7 @@ __pycache__/
 .env
 .venv/
 *.db
+.env.*
+!.env.example
+.neon
+node_modules/

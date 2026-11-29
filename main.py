@@ -151,38 +151,110 @@ def ratio(a,b):
     lookup=dict(b)
     return [[d,v/lookup[d]] for d,v in a if d in lookup and lookup[d]>0]
 
-def signals(series, idx, kind, benchmark=None):
-    if idx<20: return None,'Insufficient history (20 sessions required)'
-    v=[x[1] for x in series[idx-20:idx+1]]; current=v[-1]; change=current-v[-11]
+def dense(series, idx, n, max_days):
+    return idx>=n-1 and (date.fromisoformat(series[idx][0])-date.fromisoformat(series[idx-n+1][0])).days<=max_days
+
+def average(series, idx, n):
+    return sum(v for _,v in series[idx-n+1:idx+1])/n
+
+def relative(a,b):
+    return a/b-1 if b else 0.
+
+def momentum(change,threshold,positive_good=False):
+    return 'STABLE' if abs(change)<=threshold else 'IMPROVING' if (change>0)==positive_good else 'DETERIORATING'
+
+def signal_details(series, idx, kind, aux):
+    if not dense(series,idx,25,42):
+        return None,'Insufficient dense daily history (25 observations within 42 days)','UNKNOWN'
+    d=series[idx][0]; v=series[idx][1]; base=series[idx-20][1]
+    avg=average(series,idx,5); prev=average(series,idx-20,5)
+    ch=relative(avg,prev); change=avg-prev
     if kind=='oil':
-        ch=change/abs(v[-11]) if v[-11] else 0; high=max(v[-5:])>max(v[:-5])*1.003
-        score=-1 if high and ch>.015 else 1 if not high and ch<-.015 else 0
-        why=f'10-session change {ch:+.1%}; '+('recent new high' if high else 'no recent new high')
+        if not dense(series,idx,200,310): return None,'Need 200 daily observations','UNKNOWN'
+        dist=relative(avg,average(series,idx,200))
+        s=-1 if (dist>.10 and ch>.05) or ch>.15 else 1 if dist<=.05 and -.15<=ch<=.05 else 0
+        why=f'5-day price vs MA200 {dist:+.1%}; 20-session change {ch:+.1%}'
+        trend='DETERIORATING' if ch<-.15 else momentum(ch,.05)
     elif kind=='yield':
-        high=max(v[-5:])>max(v[:-5])+.02
-        score=-1 if high and change>.05 else 1 if not high and change<-.05 else 0
-        why=f'10-session change {change*100:+.0f} bp; '+('recent new high' if high else 'no recent new high')
+        if not dense(series,idx,252,390): return None,'Need 252 daily observations','UNKNOWN'
+        normal=sorted(v for _,v in series[idx-251:idx+1]); med=(normal[125]+normal[126])/2
+        high=avg>med+.25 or avg>=4.5
+        s=-1 if (high and change>.10) or change>.25 else 1 if not high and change<=.05 else 0
+        why=f'5-day yield {avg:.2f}%; 1Y median {med:.2f}%; 20-session change {change*100:+.0f} bp'
+        if high: why+='; elevated yields'
+        trend=momentum(change,.05)
     elif kind=='vix':
-        score=-1 if (current>1 and change>=-.015) or (current>.95 and change>.05) else 1 if (current<=1 and change<=.02) or change<-.04 else 0
-        why=f'30D/3M {current:.3f}; 10-session change {change:+.3f}'
+        spot=aux.get('vix',{}); recent=[spot.get(day) for day,_ in series[idx-4:idx+1]]; earlier=[spot.get(day) for day,_ in series[idx-24:idx-19]]
+        if any(x is None for x in recent+earlier): return None,'Missing aligned VIX closes','UNKNOWN'
+        level=sum(recent)/5; delta=level-sum(earlier)/5
+        s=-1 if level>=30 or (avg>=1 and level>=20) else 1 if level<20 and avg<.98 and change<=.03 else 0
+        why=f'5-day VIX {level:.1f}; ratio {avg:.3f}; 20-session VIX {delta:+.1f}, ratio {change:+.3f}'
+        positive=delta<-2 or change<-.03; negative=delta>2 or change>.03
+        trend='MIXED' if positive and negative else 'IMPROVING' if positive else 'DETERIORATING' if negative else 'STABLE'
     elif kind=='hy':
-        score=-1 if change>.10 else 1 if change<-.10 else 0
-        why=f'10-session spread change {change*100:+.0f} bp'
+        s=-1 if avg>=5 or change>.25 else 1 if avg<4 and change<=.10 else 0
+        why=f'5-day spread {avg:.2f}%; 20-session change {change*100:+.0f} bp'
+        trend=momentum(change,.10)
     else:
-        if not benchmark: return None,'Missing equity benchmark'
-        dates,vals=benchmark; d=series[idx][0]; j=bisect_right(dates,d)-1
-        if j<10 or (date.fromisoformat(d)-date.fromisoformat(dates[j])).days>7: return None,'Missing aligned equity benchmark'
-        market=vals[j]/vals[j-10]-1 if vals[j-10] else 0
+        dates,vals=aux.get('benchmark',([],[])); j=bisect_right(dates,d)-1
+        if j<20 or (date.fromisoformat(d)-date.fromisoformat(dates[j])).days>7 or (date.fromisoformat(dates[j])-date.fromisoformat(dates[j-20])).days>35:
+            return None,'Missing dense aligned equity benchmark','UNKNOWN'
+        market=relative(vals[j],vals[j-20])
         if kind=='proxy':
-            ch=change/abs(v[-11]) if v[-11] else 0; threshold=.003
-            score=-1 if ch<-threshold else 1 if ch>threshold else 0
-            why=f'RSP/SPY {ch:+.1%}; index {market:+.1%} over 10 sessions'
+            rsp=aux.get('rsp',{}); a=rsp.get(d); z=rsp.get(series[idx-20][0])
+            if a is None or z is None or not z: return None,'Missing aligned RSP closes','UNKNOWN'
+            absolute=relative(a,z); rel=relative(v,base)
+            s=1 if absolute>.01 and rel>.005 else -1 if absolute<-.01 and rel<-.005 else 0
+            why=f'20-session RSP {absolute:+.1%}; RSP/SPY {rel:+.1%}'
+            trend=momentum(rel,.005,True)
         else:
-            scale=max(max(v)-min(v),1); ch=change/scale; threshold=.05
-            score=-1 if ch<-threshold else 1 if ch>threshold else 0
-            why=f'A/D change {change:+,.0f}; index {market:+.1%} over 10 sessions'
-        if score==1 and market<0: why+='; positive divergence'
-    return score,why
+            span=max(max(v for _,v in series[idx-20:idx+1])-min(v for _,v in series[idx-20:idx+1]),1)
+            rel=(v-base)/span
+            s=1 if rel>.10 and market>.01 else -1 if rel<-.10 and market<-.01 else 0
+            why=f'20-session A/D {rel:+.0%} of range; index {market:+.1%}'
+            trend=momentum(rel,.10,True)
+        if trend=='IMPROVING' and market<0: why+='; positive divergence'
+    return s,why,trend
+
+def candidate_from(detail):
+    vals=[x['score'] for x in detail.values() if x['score'] is not None]
+    on=vals.count(1); off=vals.count(-1); coverage=len(vals)
+    stress=detail.get('vix',{}).get('score')==-1 and detail.get('hy',{}).get('score')==-1
+    candidate=-1 if stress else None if coverage<4 else -1 if off>=3 and off-on>=2 else 1 if on>=3 and off==0 else 0
+    return candidate,coverage,on,off,stress
+
+class RegimeFilter:
+    """No lookahead. Normal switches need 5 confirmations and 10 observed weekdays of dwell.
+    Dual credit/volatility stress overrides immediately; missing coverage clears the state."""
+    def __init__(self):
+        self.state=0; self.since=None; self.last_switch=None; self.pending=None; self.streak=0; self.i=-1
+    def update(self,day,candidate,stress=False):
+        self.i+=1
+        if stress:
+            if self.state!=-1 or self.since is None: self.state=-1; self.since=day; self.last_switch=self.i
+            self.pending=None; self.streak=0
+            return self.state
+        if candidate is None:
+            self.state=0; self.since=None; self.last_switch=None; self.pending=None; self.streak=0
+            return self.state
+        if self.since is None: self.since=day
+        if candidate==self.state:
+            self.pending=None; self.streak=0
+            return self.state
+        if candidate==self.pending: self.streak+=1
+        else: self.pending=candidate; self.streak=1
+        if self.streak>=5 and (self.last_switch is None or self.i-self.last_switch>=10):
+            self.state=candidate; self.since=day; self.last_switch=self.i; self.pending=None; self.streak=0
+        return self.state
+
+def aggregate_momentum(detail):
+    values=[x.get('momentum','UNKNOWN') for x in detail.values()]
+    good=values.count('IMPROVING'); bad=values.count('DETERIORATING')
+    known=len(values)-values.count('UNKNOWN')
+    if known<3: return 'UNKNOWN'
+    if good>=3 and good-bad>=2: return 'IMPROVING'
+    if bad>=3 and bad-good>=2: return 'DETERIORATING'
+    return 'STABLE' if values.count('STABLE')==known else 'MIXED'
 
 META={
  'oil':{'title':'Brent crude','unit':'USD/bbl','source':'FRED · DCOILBRENTEU (spot)','url':'https://tradingeconomics.com/commodity/brent-crude-oil'},
@@ -191,110 +263,105 @@ META={
  'hy':{'title':'High-yield spreads','unit':'%','source':'FRED · BAMLH0A0HYM2','url':'https://fred.stlouisfed.org/series/BAMLH0A0HYM2'},
  'breadth':{'title':'Market breadth','unit':'ratio','source':'RSP / SPY · breadth proxy','url':'https://www.marketinout.com/chart/market.php?breadth=advance-decline-line'}
 }
-def chart_thresholds(series, kind):
-    """Historical decision references, computed without future observations."""
-    if kind=='vix':
-        return [{'label':'Inversion 1.00','color':'flat','rows':[[d,1.0] for d,v in series]}]
-    if kind not in ('oil','yield','hy','proxy','adline'):
-        return []
-    lower,upper=[],[]
-    for i in range(20,len(series)):
-        d,v=series[i]
-        base=series[i-10][1]
-        if kind=='oil': delta=abs(base)*.015
-        elif kind=='yield': delta=.05
-        elif kind=='hy': delta=.10
-        elif kind=='proxy': delta=abs(base)*.003
-        else:
-            window=[r[1] for r in series[i-20:i+1]]
-            delta=.05*max(max(window)-min(window),1)
-        lower.append([d,base-delta]); upper.append([d,base+delta])
-    positive_above=kind in ('proxy','adline')
-    return [{'label':'Risk-on change threshold','color':'on','rows':upper if positive_above else lower},
-            {'label':'Risk-off change threshold','color':'off','rows':lower if positive_above else upper}]
-
 RULES={
- 'oil':'Risk off: 10-session rise >1.5% AND a recent high (last five-session max > previous 16-session max by 0.3%). Risk on: decline >1.5% AND no such high. Otherwise neutral. Brent spot, not futures.',
- 'yield':'Risk off: 10-session rise >5 bp AND a recent high (last five-session max > previous 16-session max by 2 bp). Risk on: decline >5 bp AND no such high. Otherwise neutral. 2Y yield proxies Fed expectations.',
- 'vix':'Risk off first: ratio >1 and 10-session change ≥−0.015, OR ratio >0.95 and change >0.05. Otherwise risk on if ratio ≤1 and change ≤0.02, OR change <−0.04. Otherwise neutral. 1.00 marks inversion. VIX/VIX3M is a spot implied-volatility tenor proxy, not the VIX futures curve. Latest daily VIX close is context only.',
- 'hy':'Risk on: high-yield option-adjusted spread narrows >10 bp over 10 sessions. Risk off: widens >10 bp. Otherwise neutral. Widening indicates increasing credit stress.',
- 'proxy':'Risk on: RSP/SPY rises >0.3% over 10 sessions. Risk off: falls >0.3%. Otherwise neutral. Positive divergence means breadth improves while the benchmark falls. Equal-weight/cap-weight relative performance is a proxy, NOT an actual advance/decline line.',
- 'adline':'Risk on: A/D line rises by >5% of its 21-session range over 10 sessions. Risk off: falls by >5% of that range. Otherwise neutral. Positive divergence means breadth improves while the benchmark falls.',
- 'sp500':'Context only; no regime vote. Shows price index, 10-session return, drawdown from the highest close in available stored history and 200-session moving average. Above/below the average describes trend, not a buy/sell rule. FRED supplies roughly 10 years of daily history; drawdown is not necessarily from the all-time high.',
- 'dxy':'Context only; no regime vote. Shows ICE US Dollar Index, 10-session return and 200-session moving average. A stronger dollar can tighten global financial conditions, but there is no universal bullish/bearish threshold. Yahoo daily close; source availability may limit history.',
- 'regime':'Five equally weighted votes. Risk on requires at least four available signals, at least three positive votes and net score ≥2; risk off is symmetric. Otherwise unclear. Data older than seven calendar days and insufficient history are excluded. Historical observation-date signals use revised data and are not a point-in-time backtest or validated predictive model. S&P 500 and DXY are context only.'
+ 'oil':['Price ≤5% above MA200; 20-session change −15% to +5%.','Mixed, expensive but easing, or possible demand shock.','Price >10% above MA200 and rising >5%, or a >15% surge.'],
+ 'yield':['5-day yield <4.5%, ≤1Y median +25 bp, and 20-session rise ≤5 bp.','Elevated but easing/stable yields, or mixed signals.','Elevated yields rising >10 bp, or any rise >25 bp over 20 sessions.'],
+ 'vix':['5-day VIX <20, ratio <0.98, ratio rise ≤0.03 over 20 sessions.','Elevated volatility or mixed signals.','5-day VIX ≥30, or ratio ≥1 with VIX ≥20.'],
+ 'hy':['5-day spread <4%, widening ≤10 bp over 20 sessions.','Intermediate spreads or mixed conditions.','5-day spread ≥5%, or widening >25 bp over 20 sessions.'],
+ 'proxy':['RSP rises >1% and RSP/SPY rises >0.5% over 20 sessions.','Mixed; includes positive divergence in a falling market.','RSP falls >1% and RSP/SPY falls >0.5%.'],
+ 'adline':['A/D rises >10% of its 21-session range and index rises >1%.','Mixed; includes positive divergence in a falling market.','A/D falls >10% of its range and index falls >1%.'],
+ 'sp500':['Above MA200 with positive 20-session return.','Mixed trend.','Below MA200 with negative 20-session return.'],
+ 'dxy':['Below MA200 with >1% 20-session decline.','Mixed trend.','Above MA200 with >1% 20-session rise.'],
+ 'regime':['At least 3 positive votes, no negative votes and at least 4 available.','Mixed votes or transition awaiting confirmation.','At least 3 negative votes and net ≤−2, or BOTH VIX and credit negative (immediate override).']
+}
+NOTES={
+ 'oil':'Brent spot. Momentum: falling >5% improves inflation pressure, except a >15% decline is a potential demand shock; rising >5% deteriorates. Five-day averages for level and change.',
+ 'yield':'4.5% cap and 1Y median are heuristics, not neutral Fed rate estimates. Momentum: ±5 bp. Falling yields can also signal recession.',
+ 'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Momentum combines changes in VIX (±2 points) and ratio (±0.03).',
+ 'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates.',
+ 'proxy':'Relative performance proxy, not actual A/D line. Momentum: RSP/SPY change ±0.5%.',
+ 'adline':'Actual A/D line requires authorized daily data. Momentum threshold: 10% of its 21-session range.',
+ 'sp500':'Context only; no vote. Drawdown from highest stored close, not necessarily all-time high. Momentum follows 20-session return ±1%.',
+ 'dxy':'Context only; no vote. Dollar strength can tighten conditions, but is not always bearish. Momentum is direction of dollar pressure.',
+ 'regime':'Normal switches require 5 consecutive observed weekdays and at least 10 between switches. Dual stress overrides immediately; insufficient data clears the verdict unless both stress signals are available and negative. Historical classifications are retrospective, not a point-in-time backtest. Heuristic thresholds; not calibrated.'
 }
 
 def context_chart(rows,kind):
-    high=None; total=0.; ma=[]; history={}
+    high=None; total=0.; history={}
     for i,(d,v) in enumerate(rows):
         high=v if high is None else max(high,v)
         total+=v
         if i>=200: total-=rows[i-200][1]
-        avg=total/200 if i>=199 else None
-        if avg is not None: ma.append([d,avg])
-        change=v/rows[i-10][1]-1 if i>=10 and rows[i-10][1] else None
-        dd=v/high-1 if high else None
+        avg=total/200 if dense(rows,i,200,310) else None
+        change=relative(v,rows[i-20][1]) if dense(rows,i,21,35) else None
+        dd=relative(v,high)
         parts=[]
-        if change is not None: parts.append(f'10-session return {change:+.1%}')
-        if kind=='sp500' and dd is not None: parts.append(f'Drawdown {dd:.1%} from stored high')
-        if avg is not None: parts.append('Above 200-session MA' if v>avg else 'Below 200-session MA' if v<avg else 'At 200-session MA')
-        history[d]={'score':None,'reason':'; '.join(parts) or 'Insufficient history for trend'}
+        if change is not None: parts.append(f'20-session return {change:+.1%}')
+        if kind=='sp500': parts.append(f'Drawdown {dd:.1%} from stored high')
+        if avg is not None: parts.append('Above MA200' if v>avg else 'Below MA200' if v<avg else 'At MA200')
+        score=None
+        if avg is not None and change is not None:
+            score=(1 if v>avg and change>0 else -1 if v<avg and change<0 else 0) if kind=='sp500' else (1 if v<avg and change<-.01 else -1 if v>avg and change>.01 else 0)
+        trend='UNKNOWN' if change is None else momentum(change,.01,kind=='sp500')
+        history[d]={'score':score,'reason':'; '.join(parts) or 'Insufficient dense daily history','momentum':trend}
     if not rows:
-        current={'score':None,'reason':'No data available','date':None,'value':None}
+        current={'score':None,'reason':'No data available','date':None,'value':None,'momentum':'UNKNOWN'}
     else:
         d,v=rows[-1]; current=dict(history[d],date=d,value=v)
-        if (date.today()-date.fromisoformat(d)).days>7: current['reason']='Stale observation (>7 days); '+current['reason']
-    return current,history,[{'label':'200-session MA','color':'flat','rows':ma}]
+        if (date.today()-date.fromisoformat(d)).days>7: current.update(score=None,reason='Stale observation (>7 days)',momentum='UNKNOWN')
+    return current,history
 
 def compute(raw):
     actual=bool(raw.get('adline')); bkind='adline' if actual else 'proxy'
     series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':ratio(raw.get('vix',[]),raw.get('vix3m',[])),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
-    benchmark=raw.get('sp500') or raw.get('spy',[]); bm=([x[0] for x in benchmark],[x[1] for x in benchmark])
-    dates=sorted({x[0] for arr in series.values() for x in arr}); indices={k:([x[0] for x in arr],arr) for k,arr in series.items()}
-    regimes=[]; detail={}
+    # Combine overlapping benchmark sources without mixing index and ETF price levels.
+    benchmark=raw.get('sp500') or raw.get('spy',[])
+    aux={'benchmark':([x[0] for x in benchmark],[x[1] for x in benchmark]),'vix':dict(raw.get('vix',[])),'rsp':dict(raw.get('rsp',[]))}
+    rules={k:RULES[bkind if k=='breadth' else k] for k in series}
+    notes={k:NOTES[bkind if k=='breadth' else k] for k in series}
+    history={}
+    for k,arr in series.items():
+        hist={}
+        for i,(d,v) in enumerate(arr):
+            score,why,trend=signal_details(arr,i,bkind if k=='breadth' else k,aux)
+            hist[d]={'score':score,'reason':why,'momentum':trend}
+        history[k]=hist
+    dates=sorted({x[0] for arr in series.values() for x in arr if date.fromisoformat(x[0]).weekday()<5})
+    indices={k:([x[0] for x in arr],arr) for k,arr in series.items()}
+    regimes=[]; detail={}; filt=RegimeFilter()
     for d in dates:
         detail={}
         for k,(ds,arr) in indices.items():
             idx=bisect_right(ds,d)-1; obs=arr[idx] if idx>=0 else None
-            if obs is None: score,why=None,'No data'
-            elif (date.fromisoformat(d)-date.fromisoformat(obs[0])).days>7: score,why=None,'Stale observation'
-            else: score,why=signals(arr,idx,bkind if k=='breadth' else k,bm)
-            detail[k]={'score':score,'reason':why,'date':obs[0] if obs else None,'value':obs[1] if obs else None}
-        values=[x['score'] for x in detail.values() if x['score'] is not None]; on=values.count(1); off=values.count(-1)
-        regime=1 if len(values)>=4 and on>=3 and on-off>=2 else -1 if len(values)>=4 and off>=3 and off-on>=2 else 0
-        regimes.append([d,regime,len(values),on,off])
+            if obs is None: item={'score':None,'reason':'No data','momentum':'UNKNOWN'}
+            elif (date.fromisoformat(d)-date.fromisoformat(obs[0])).days>7: item={'score':None,'reason':'Stale observation','momentum':'UNKNOWN'}
+            else: item=dict(history[k][obs[0]])
+            detail[k]=dict(item,date=obs[0] if obs else None,value=obs[1] if obs else None)
+        candidate,coverage,on,off,stress=candidate_from(detail)
+        state=filt.update(d,candidate,stress)
+        regimes.append([d,state,coverage,on,off,candidate,filt.since,filt.streak,aggregate_momentum(detail),stress])
     meta={k:dict(v) for k,v in META.items()}
     if actual: meta['breadth'].update(source='Configured A/D Line CSV',unit='net advances')
     current={k:dict(v) for k,v in detail.items()}
     for k in meta:
-        if k not in current: current[k]={'score':None,'reason':'No data','date':None,'value':None}
-        elif current[k]['date'] and (date.today()-date.fromisoformat(current[k]['date'])).days>7: current[k].update(score=None,reason='Stale observation (>7 days)')
-    vals=[x['score'] for x in current.values() if x['score'] is not None]; on=vals.count(1);off=vals.count(-1)
-    regime=1 if len(vals)>=4 and on>=3 and on-off>=2 else -1 if len(vals)>=4 and off>=3 and off-on>=2 else 0
+        if k not in current: current[k]={'score':None,'reason':'No data','date':None,'value':None,'momentum':'UNKNOWN'}
+        elif current[k]['date'] and (date.today()-date.fromisoformat(current[k]['date'])).days>7: current[k].update(score=None,reason='Stale observation (>7 days)',momentum='UNKNOWN')
+    candidate,coverage,on,off,stress=candidate_from(current)
+    regime=-1 if stress else filt.state if coverage>=4 else 0
+    macro_momentum=aggregate_momentum(current)
+    since=filt.since if coverage>=4 or stress else None
     vix=raw.get('vix',[])
     spot={'date':vix[-1][0],'value':vix[-1][1]} if vix else None
-    if spot:
-        spot['stale']=(date.today()-date.fromisoformat(spot['date'])).days>7
-    thresholds={k:chart_thresholds(arr,bkind if k=='breadth' else k) for k,arr in series.items()}
-    rules={k:RULES[bkind if k=='breadth' else k] for k in series}
-    history={}
-    for k,arr in series.items():
-        history[k]={}
-        for i,(d,v) in enumerate(arr):
-            s,why=signals(arr,i,bkind if k=='breadth' else k,bm)
-            history[k][d]={'score':s,'reason':why}
-    # Context is added only AFTER the five-vote regime calculation.
+    if spot: spot['stale']=(date.today()-date.fromisoformat(spot['date'])).days>7
     for k,title,source,url in [
         ('sp500','S&P 500','FRED · SP500','https://fred.stlouisfed.org/series/SP500'),
         ('dxy','US Dollar Index (DXY)','Yahoo Finance · DX-Y.NYB','https://finance.yahoo.com/quote/DX-Y.NYB/')]:
-        arr=raw.get(k,[])
-        series[k]=arr
+        arr=raw.get(k,[]); series[k]=arr
         meta[k]={'title':title,'unit':'index','source':source,'url':url,'context':True}
-        current[k],history[k],thresholds[k]=context_chart(arr,k)
-        rules[k]=RULES[k]
-    rules['regime']=RULES['regime']
-    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'thresholds':thresholds,'rules':rules,'history':history}
+        current[k],history[k]=context_chart(arr,k)
+        rules[k]=RULES[k]; notes[k]=NOTES[k]
+    rules['regime']=RULES['regime']; notes['regime']=NOTES['regime']
+    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':coverage,'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'rules':rules,'notes':notes,'history':history,'momentum':macro_momentum,'candidate':candidate,'regime_since':since,'confirmation':filt.streak,'stress_override':stress}
 
 def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)

@@ -21,6 +21,16 @@ class Tests(unittest.TestCase):
         sparse=[[str(date.today()-timedelta(days=14*(24-i))),100.] for i in range(25)]
         self.assertIsNone(main.signal_details(sparse,24,'hy',{})[0])
         self.assertEqual(main.compute({'vix':[[days[-1],23.45]]})['vix_spot']['value'],23.45)
+    def test_daily_quality_and_oil_momentum(self):
+        end=date.today()
+        days=[(end-timedelta(days=i)).isoformat() for i in range(365,-1,-1) if (end-timedelta(days=i)).weekday()<5]
+        self.assertTrue(main.daily_quality([(d,100.) for d in days],end))
+        self.assertFalse(main.daily_quality([(d,100.) for d in days[::10]],end))
+        rows=[[d,100.] for d in days]
+        for i in range(len(rows)-5,len(rows)): rows[i][1]=80.
+        score,why,trend=main.signal_details(rows,len(rows)-1,'oil',{})
+        self.assertEqual(trend,'IMPROVING')
+        self.assertIn('possible demand shock',why)
     def test_context_does_not_vote(self):
         days=[(date.today()-timedelta(days=i)).isoformat() for i in range(320,-1,-1) if (date.today()-timedelta(days=i)).weekday()<5]
         rows=[[d,100+i] for i,d in enumerate(days)]

@@ -83,34 +83,62 @@ def fred(key, code):
         rows=parse_csv(fetch('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urllib.parse.urlencode({'id':code,'cosd':START})),[code])
     persist(key,rows)
 
+def daily_quality(rows, end_day=None):
+    end_day=end_day or date.today()
+    recent=[d for d,v in rows if d>=(end_day-timedelta(days=365)).isoformat() and d<=end_day.isoformat()]
+    return len(recent)>=180 and recent[-1]>=(end_day-timedelta(days=10)).isoformat()
+
+def yahoo_daily(symbol, first, last, adjusted=False):
+    p1=int(datetime.combine(first,datetime.min.time(),tzinfo=timezone.utc).timestamp())
+    p2=int(datetime.combine(last,datetime.min.time(),tzinfo=timezone.utc).timestamp())
+    query=urllib.parse.urlencode({'period1':p1,'period2':p2,'interval':'1d','includeAdjustedClose':'true'})
+    for host in ('query1.finance.yahoo.com','query2.finance.yahoo.com'):
+        try:
+            obj=json.loads(fetch('https://'+host+'/v8/finance/chart/'+urllib.parse.quote(symbol,safe='')+'?'+query))['chart']['result'][0]
+            if obj.get('meta',{}).get('dataGranularity','1d')!='1d': raise ValueError('Non-daily data')
+            indicators=obj['indicators']
+            values=indicators['adjclose'][0]['adjclose'] if adjusted else indicators['quote'][0]['close']
+            rows=[]
+            for ts,v in zip(obj['timestamp'],values):
+                d=datetime.fromtimestamp(ts,timezone.utc).date()
+                if v is not None and math.isfinite(v) and first<=d<last: rows.append((d.isoformat(),float(v)))
+            if rows: return sorted(dict(rows).items())
+        except Exception:
+            continue
+    raise RuntimeError('Daily Yahoo history unavailable')
+
+def yahoo_history(symbol, adjusted=False):
+    first=date.fromisoformat(START); last=date.today()+timedelta(days=1)
+    try: rows=yahoo_daily(symbol,first,last,adjusted)
+    except Exception: rows=[]
+    # Explicit yearly requests repair sparse responses rather than invent observations.
+    by_day=dict(rows)
+    for year in range(first.year,last.year+1):
+        a=max(first,date(year,1,1)); b=min(last,date(year+1,1,1))
+        if a>=b: continue
+        if rows and b.isoformat()<=rows[0][0]: continue
+        duration=(b-a).days
+        existing=sum(a.isoformat()<=d<b.isoformat() for d in by_day)
+        if duration>=60 and existing>=duration*.5: continue
+        if duration<60 and existing>=max(1,duration*.45): continue
+        try: by_day.update(yahoo_daily(symbol,a,b,adjusted))
+        except Exception: continue
+    out=sorted(by_day.items())
+    if not daily_quality(out): raise ValueError('Daily history remains sparse or stale')
+    return out
+
 def etf(key,ticker):
     url='https://stooq.com/q/d/l/?'+urllib.parse.urlencode({'s':ticker+'.us','i':'d','d1':'20000101','d2':date.today().strftime('%Y%m%d')})
     try:
         rows=parse_csv(fetch(url),['close'])
-        if len(rows)<100: raise ValueError('Insufficient Stooq history')
+        if not daily_quality(rows): raise ValueError('Sparse Stooq history')
     except Exception:
-        q='https://query1.finance.yahoo.com/v8/finance/chart/'+ticker.upper()+'?range=max&interval=1d'
-        obj=json.loads(fetch(q))['chart']['result'][0]
-        values=obj['indicators']['quote'][0]['close']
-        rows=[(datetime.fromtimestamp(t,timezone.utc).date().isoformat(),float(v)) for t,v in zip(obj['timestamp'],values) if v is not None and math.isfinite(v)]
+        rows=yahoo_history(ticker.upper(),adjusted=True)
     persist(key,rows)
 
 def dollar_index():
-    # Actual ICE USD index, not futures or a trade-weighted dollar proxy.
-    for host in ('query1.finance.yahoo.com','query2.finance.yahoo.com'):
-        try:
-            url='https://'+host+'/v8/finance/chart/DX-Y.NYB?range=max&interval=1d'
-            obj=json.loads(fetch(url))['chart']['result'][0]
-            values=obj['indicators']['quote'][0]['close']
-            rows=[(datetime.fromtimestamp(ts,timezone.utc).date().isoformat(),float(v))
-                  for ts,v in zip(obj['timestamp'],values) if v is not None and math.isfinite(v)
-                  and datetime.fromtimestamp(ts,timezone.utc).date().isoformat()>=START]
-            if len(rows)<100: raise ValueError('Insufficient DXY history')
-            persist('dxy',rows)
-            return
-        except Exception:
-            continue
-    raise RuntimeError('DXY source unavailable')
+    # Actual ICE USD index, not a different trade-weighted dollar series.
+    persist('dxy',yahoo_history('DX-Y.NYB'))
 
 def actual_breadth():
     url=os.getenv('BREADTH_CSV_URL'); path=os.getenv('BREADTH_CSV_PATH')
@@ -173,8 +201,10 @@ def signal_details(series, idx, kind, aux):
         if not dense(series,idx,200,310): return None,'Need 200 daily observations','UNKNOWN'
         dist=relative(avg,average(series,idx,200))
         s=-1 if (dist>.10 and ch>.05) or ch>.15 else 1 if dist<=.05 and -.15<=ch<=.05 else 0
-        why=f'5-day price vs MA200 {dist:+.1%}; 20-session change {ch:+.1%}'
-        trend='DETERIORATING' if ch<-.15 else momentum(ch,.05)
+        recent_ch=relative(avg,average(series,idx-10,5))
+        why=f'5-day price vs MA200 {dist:+.1%}; 20-session {ch:+.1%}; 10-session {recent_ch:+.1%}'
+        trend=momentum(recent_ch,.03)
+        if ch<-.15: why+='; sharp monthly decline (possible demand shock)'
     elif kind=='yield':
         if not dense(series,idx,252,390): return None,'Need 252 daily observations','UNKNOWN'
         normal=sorted(v for _,v in series[idx-251:idx+1]); med=(normal[125]+normal[126])/2
@@ -275,7 +305,7 @@ RULES={
  'regime':['At least 3 positive votes, no negative votes and at least 4 available.','Mixed votes or transition awaiting confirmation.','At least 3 negative votes and net ≤−2, or BOTH VIX and credit negative (immediate override).']
 }
 NOTES={
- 'oil':'Brent spot. Momentum: falling >5% improves inflation pressure, except a >15% decline is a potential demand shock; rising >5% deteriorates. Five-day averages for level and change.',
+ 'oil':'Brent spot. Momentum: 10-session change in five-day averages; falling >3% improves inflation pressure, rising >3% deteriorates. A >15% monthly fall remains a potential demand warning in Condition, not automatic negative Momentum.',
  'yield':'4.5% cap and 1Y median are heuristics, not neutral Fed rate estimates. Momentum: ±5 bp. Falling yields can also signal recession.',
  'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Momentum combines changes in VIX (±2 points) and ratio (±0.03).',
  'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates.',
@@ -426,16 +456,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(b'Not found','text/plain',404)
 
 def bootstrap_dxy():
-    # One-time migration for an existing deployment after its daily sync.
+    # Versioned one-time repair for sparse ETF and DXY history.
+    key='bootstrap-daily-history-v2'
     with connect() as c:
-        if c.execute("SELECT 1 FROM observations WHERE series='dxy' LIMIT 1").fetchone(): return
-        claim=c.execute(sql("INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}') ON CONFLICT(day) DO NOTHING"),('bootstrap-dxy-v1',now()))
+        claim=c.execute(sql("INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}') ON CONFLICT(day) DO NOTHING"),(key,now()))
         if claim.rowcount!=1: return
     errors={}
-    try: dollar_index()
-    except Exception as exc: errors={'dxy':type(exc).__name__}
+    for name,job in [('rsp',lambda:etf('rsp','rsp')),('spy',lambda:etf('spy','spy')),('dxy',dollar_index)]:
+        try: job()
+        except Exception as exc: errors[name]=type(exc).__name__
     with connect() as c:
-        c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=?'),(now(),json.dumps(errors),'bootstrap-dxy-v1'))
+        c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=?'),(now(),json.dumps(errors),key))
+    print('Daily history repair:',json.dumps(errors),flush=True)
 
 def scheduler():
     completed=None

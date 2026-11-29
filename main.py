@@ -174,6 +174,28 @@ META={
  'hy':{'title':'High-yield spreads','unit':'%','source':'FRED · BAMLH0A0HYM2','url':'https://fred.stlouisfed.org/series/BAMLH0A0HYM2'},
  'breadth':{'title':'Market breadth','unit':'ratio','source':'RSP / SPY · breadth proxy','url':'https://www.marketinout.com/chart/market.php?breadth=advance-decline-line'}
 }
+def chart_thresholds(series, kind):
+    """Historical decision references, computed without future observations."""
+    if kind=='vix':
+        return [{'label':'Inversion 1.00','color':'flat','rows':[[d,1.0] for d,v in series]}]
+    if kind not in ('oil','yield','hy','proxy','adline'):
+        return []
+    lower,upper=[],[]
+    for i in range(20,len(series)):
+        d,v=series[i]
+        base=series[i-10][1]
+        if kind=='oil': delta=abs(base)*.015
+        elif kind=='yield': delta=.05
+        elif kind=='hy': delta=.10
+        elif kind=='proxy': delta=abs(base)*.003
+        else:
+            window=[r[1] for r in series[i-20:i+1]]
+            delta=.05*max(max(window)-min(window),1)
+        lower.append([d,base-delta]); upper.append([d,base+delta])
+    positive_above=kind in ('proxy','adline')
+    return [{'label':'Risk-on change threshold','color':'on','rows':upper if positive_above else lower},
+            {'label':'Risk-off change threshold','color':'off','rows':lower if positive_above else upper}]
+
 def compute(raw):
     actual=bool(raw.get('adline')); bkind='adline' if actual else 'proxy'
     series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':ratio(raw.get('vix',[]),raw.get('vix3m',[])),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
@@ -199,7 +221,12 @@ def compute(raw):
         elif current[k]['date'] and (date.today()-date.fromisoformat(current[k]['date'])).days>7: current[k].update(score=None,reason='Stale observation (>7 days)')
     vals=[x['score'] for x in current.values() if x['score'] is not None]; on=vals.count(1);off=vals.count(-1)
     regime=1 if len(vals)>=4 and on>=3 and on-off>=2 else -1 if len(vals)>=4 and off>=3 and off-on>=2 else 0
-    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual}
+    vix=raw.get('vix',[])
+    spot={'date':vix[-1][0],'value':vix[-1][1]} if vix else None
+    if spot:
+        spot['stale']=(date.today()-date.fromisoformat(spot['date'])).days>7
+    thresholds={k:chart_thresholds(arr,bkind if k=='breadth' else k) for k,arr in series.items()}
+    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'thresholds':thresholds}
 
 def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)

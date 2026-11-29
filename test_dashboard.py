@@ -13,6 +13,18 @@ class Tests(unittest.TestCase):
             y,m,day=map(int,d.split('-'))
             self.assertNotEqual(main.due_day(datetime(y,m,day,before,59,tzinfo=timezone.utc)),d)
             self.assertEqual(main.due_day(datetime(y,m,day,after,0,tzinfo=timezone.utc)),d)
+    def test_chart_thresholds(self):
+        days=[(date.today()-timedelta(days=20-i)).isoformat() for i in range(21)]
+        series=[[d,100.] for d in days]
+        oil=main.chart_thresholds(series,'oil')
+        self.assertEqual(oil[0]['rows'],[[days[-1],98.5]])
+        self.assertEqual(oil[1]['rows'],[[days[-1],101.5]])
+        self.assertEqual(main.chart_thresholds(series[:20],'oil')[0]['rows'],[])
+        breadth=main.chart_thresholds(series,'proxy')
+        self.assertAlmostEqual(breadth[0]['rows'][0][1],100.3)
+        self.assertAlmostEqual(breadth[1]['rows'][0][1],99.7)
+        self.assertEqual(main.chart_thresholds(series,'vix')[0]['rows'][-1],[days[-1],1.0])
+        self.assertEqual(main.compute({'vix':[[days[-1],23.45]]})['vix_spot']['value'],23.45)
     def test_empty(self):
         p=main.compute({});self.assertEqual((p['verdict'],p['coverage']),(0,0))
     def test_direction_and_stale(self):

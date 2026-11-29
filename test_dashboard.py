@@ -47,6 +47,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(f.update('14',0),0)
         self.assertEqual(f.update('15',-1,True),-1)
         self.assertEqual(f.update('16',None),0)
+    def test_asymmetric_confirmation(self):
+        f=main.RegimeFilter()
+        for i in range(5): f.update(str(i),1)
+        self.assertEqual(f.state,1)
+        # A mature green regime survives nine neutral observations.
+        for i in range(5,15): self.assertEqual(f.update(str(i),1),1)
+        for i in range(15,24): self.assertEqual(f.update(str(i),0),1)
+        self.assertEqual(f.update('24',0),0)
+        # Red still requires only five confirmations after dwell.
+        for i in range(25,35): self.assertEqual(f.update(str(i),0),0)
+        for i in range(35,39): self.assertEqual(f.update(str(i),-1),0)
+        self.assertEqual(f.update('39',-1),-1)
     def test_dual_stress(self):
         detail={'vix':{'score':-1},'hy':{'score':-1},'oil':{'score':1},'yield':{'score':1},'breadth':{'score':1}}
         self.assertEqual(main.candidate_from(detail),(-1,5,3,2,True))

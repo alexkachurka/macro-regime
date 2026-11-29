@@ -274,7 +274,7 @@ def candidate_from(detail):
     return candidate,coverage,on,off,stress
 
 class RegimeFilter:
-    """No lookahead. Normal switches need 5 confirmations and 10 observed weekdays of dwell.
+    """No lookahead. Directional switches need 5 confirmations, neutral switches need 10, and normal dwell is 10 observed weekdays.
     Dual credit/volatility stress overrides immediately; missing coverage clears the state."""
     def __init__(self):
         self.state=0; self.since=None; self.last_switch=None; self.pending=None; self.streak=0; self.i=-1
@@ -293,7 +293,8 @@ class RegimeFilter:
             return self.state
         if candidate==self.pending: self.streak+=1
         else: self.pending=candidate; self.streak=1
-        if self.streak>=5 and (self.last_switch is None or self.i-self.last_switch>=10):
+        required=10 if candidate==0 else 5
+        if self.streak>=required and (self.last_switch is None or self.i-self.last_switch>=10):
             self.state=candidate; self.since=day; self.last_switch=self.i; self.pending=None; self.streak=0
         return self.state
 
@@ -333,7 +334,7 @@ NOTES={
  'adline':'Actual A/D line requires authorized daily data. Momentum threshold: 10% of its 21-session range.',
  'sp500':'Context only; no vote. Drawdown from highest stored close, not necessarily all-time high. Momentum follows 20-session return ±1%.',
  'dxy':'Context only; no vote. Dollar strength can tighten conditions, but is not always bearish. Momentum is direction of dollar pressure.',
- 'regime':'Credit Veto: 5 confirmations, 10 observed weekdays of dwell; dual stress overrides immediately. Four-factor history without HY is provisional and resets on coverage change. Historical observation-date backtest, not point-in-time; thresholds not independently validated.'
+ 'regime':'Credit Veto: 5 confirmations into Risk On/Off, 10 into Unclear, 10 observed weekdays of dwell; dual stress overrides immediately. Four-factor history without HY is provisional and resets on coverage change. Historical observation-date backtest, not point-in-time; thresholds not independently validated.'
 }
 
 def context_chart(rows,kind):
@@ -417,7 +418,7 @@ def compute(raw):
         current[k],history[k]=context_chart(arr,k)
         rules[k]=RULES[k]; notes[k]=NOTES[k]
     rules['regime']=RULES['regime']; notes['regime']=NOTES['regime']
-    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':coverage,'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'rules':rules,'notes':notes,'history':history,'momentum':macro_momentum,'candidate':candidate,'regime_since':since,'confirmation':filt.streak,'stress_override':stress,'hy_missing':reduced,'model':'Credit Veto'}
+    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':coverage,'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'rules':rules,'notes':notes,'history':history,'momentum':macro_momentum,'candidate':candidate,'regime_since':since,'confirmation':filt.streak,'confirmation_required':10 if filt.pending==0 else 5,'stress_override':stress,'hy_missing':reduced,'model':'Credit Veto'}
 
 def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)

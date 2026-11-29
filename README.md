@@ -8,9 +8,9 @@ Five daily market-risk signals: Brent, US 2Y, VIX/VIX3M, HY OAS, and RSP/SPY bre
 
 - **Risk On:** VIX and HY positive, ≥3 positive, ≤1 negative, ≥4 available.
 - **Risk Off:** ≥3 negative and net ≤−2; simultaneous VIX/HY stress overrides immediately.
-- **Unclear:** otherwise. Ordinary switches need 5 confirmations and 10 observed weekdays of dwell.
+- **Unclear:** otherwise. Switches into Risk On/Off need 5 confirmations; into Unclear, 10. Normal dwell: 10 observed weekdays.
 - **No HY:** four-factor provisional regime (VIX positive, ≥3 positive for Risk On); hatched history and coverage labels. FRED limits ICE OAS to a rolling three years. Optional authorized historical CSV: `HY_CSV_PATH` or `HY_CSV_URL` (date,value; ICE BAMLH0A0HYM2, percent).
-- Retrospective 2024–26 comparison: 20-session downside ≥5% occurred on 7.9% of Risk On observations vs 16.2% outside Risk On. Overlapping windows, revised data, short sample; not independent validation. Four-factor fallback was not tested in that comparison.
+- Retrospective 2024–26 comparison: 20-session downside ≥5% occurred on 7.6% of Risk On observations vs 18.0% outside Risk On (asymmetric confirmation; 29 switches vs 35 previously). Overlapping windows, revised data, short sample; not independent validation. Four-factor fallback was not tested in that comparison.
 
 ## Run
 

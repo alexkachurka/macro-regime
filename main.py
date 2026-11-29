@@ -83,6 +83,16 @@ def fred(key, code):
         rows=parse_csv(fetch('https://fred.stlouisfed.org/graph/fredgraph.csv?'+urllib.parse.urlencode({'id':code,'cosd':START})),[code])
     persist(key,rows)
 
+def hy_archive():
+    """Optional authorized historical ICE OAS CSV; preserve official observations."""
+    path=os.getenv('HY_CSV_PATH'); url=os.getenv('HY_CSV_URL')
+    if not path and not url: return
+    source=fetch(url) if url else Path(path).read_text(encoding='utf-8-sig')
+    rows=parse_csv(source,['BAMLH0A0HYM2','value','oas'])
+    if not rows or any(v<0 or v>100 for _,v in rows): raise ValueError('Invalid HY spread history')
+    with connect() as c:
+        c.cursor().executemany(sql("INSERT INTO observations(series,day,value) VALUES ('hy',?,?) ON CONFLICT(series,day) DO NOTHING"),rows)
+
 def daily_quality(rows, end_day=None):
     end_day=end_day or date.today()
     recent=[d for d,v in rows if d>=(end_day-timedelta(days=365)).isoformat() and d<=end_day.isoformat()]
@@ -163,6 +173,9 @@ def sync():
             for f in [ex.submit(task,k,j) for k,j in jobs.items()]:
                 e=f.result()
                 if e: errors[e[0]]=e[1]
+        if os.getenv('HY_CSV_URL') or os.getenv('HY_CSV_PATH'):
+            try: hy_archive()
+            except Exception as exc: errors['hy_archive']=type(exc).__name__
         STATE.update(errors=errors,last_success=now() if len(errors)<len(jobs) else STATE['last_success'])
     finally:
         STATE['running']=False; LOCK.release()
@@ -227,7 +240,11 @@ def signal_details(series, idx, kind, aux):
         trend=momentum(change,.10)
     else:
         dates,vals=aux.get('benchmark',([],[])); j=bisect_right(dates,d)-1
-        if j<20 or (date.fromisoformat(d)-date.fromisoformat(dates[j])).days>7 or (date.fromisoformat(dates[j])-date.fromisoformat(dates[j-20])).days>35:
+        def valid_benchmark(ds,j):
+            return j>=20 and (date.fromisoformat(d)-date.fromisoformat(ds[j])).days<=7 and (date.fromisoformat(ds[j])-date.fromisoformat(ds[j-20])).days<=35
+        if not valid_benchmark(dates,j):
+            dates,vals=aux.get('benchmark_alt',([],[])); j=bisect_right(dates,d)-1
+        if not valid_benchmark(dates,j):
             return None,'Missing dense aligned equity benchmark','UNKNOWN'
         market=relative(vals[j],vals[j-20])
         if kind=='proxy':
@@ -250,7 +267,10 @@ def candidate_from(detail):
     vals=[x['score'] for x in detail.values() if x['score'] is not None]
     on=vals.count(1); off=vals.count(-1); coverage=len(vals)
     stress=detail.get('vix',{}).get('score')==-1 and detail.get('hy',{}).get('score')==-1
-    candidate=-1 if stress else None if coverage<4 else -1 if off>=3 and off-on>=2 else 1 if on>=3 and off==0 else 0
+    hy=detail.get('hy',{}).get('score'); vix=detail.get('vix',{}).get('score')
+    # Credit Veto. Missing HY is a separately identified reduced-confidence mode.
+    green=vix==1 and (hy==1 or hy is None) and on>=3 and off<=1
+    candidate=-1 if stress else None if coverage<4 else -1 if off>=3 and off-on>=2 else 1 if green else 0
     return candidate,coverage,on,off,stress
 
 class RegimeFilter:
@@ -302,18 +322,18 @@ RULES={
  'adline':['A/D rises >10% of its 21-session range and index rises >1%.','Mixed; includes positive divergence in a falling market.','A/D falls >10% of its range and index falls >1%.'],
  'sp500':['Above MA200 with positive 20-session return.','Mixed trend.','Below MA200 with negative 20-session return.'],
  'dxy':['Below MA200 with >1% 20-session decline.','Mixed trend.','Above MA200 with >1% 20-session rise.'],
- 'regime':['At least 3 positive votes, no negative votes and at least 4 available.','Mixed votes or transition awaiting confirmation.','At least 3 negative votes and net ≤−2, or BOTH VIX and credit negative (immediate override).']
+ 'regime':['VIX and HY positive, ≥3 positive votes, ≤1 negative, ≥4 available. Without HY: VIX positive and ≥3 of 4 positive; provisional only.','Mixed votes, credit veto, or awaiting confirmation.','≥3 negative votes and net ≤−2, or BOTH VIX and HY negative (immediate override).']
 }
 NOTES={
  'oil':'Brent spot. Momentum: 10-session change in five-day averages; falling >3% improves inflation pressure, rising >3% deteriorates. A >15% monthly fall remains a potential demand warning in Condition, not automatic negative Momentum.',
  'yield':'4.5% cap and 1Y median are heuristics, not neutral Fed rate estimates. Momentum: ±5 bp. Falling yields can also signal recession.',
  'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Momentum combines changes in VIX (±2 points) and ratio (±0.03).',
- 'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates.',
+ 'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates. FRED limits ICE OAS history to three years; missing periods are excluded, not imputed.',
  'proxy':'Relative performance proxy, not actual A/D line. Momentum: RSP/SPY change ±0.5%.',
  'adline':'Actual A/D line requires authorized daily data. Momentum threshold: 10% of its 21-session range.',
  'sp500':'Context only; no vote. Drawdown from highest stored close, not necessarily all-time high. Momentum follows 20-session return ±1%.',
  'dxy':'Context only; no vote. Dollar strength can tighten conditions, but is not always bearish. Momentum is direction of dollar pressure.',
- 'regime':'Normal switches require 5 consecutive observed weekdays and at least 10 between switches. Dual stress overrides immediately; insufficient data clears the verdict unless both stress signals are available and negative. Historical classifications are retrospective, not a point-in-time backtest. Heuristic thresholds; not calibrated.'
+ 'regime':'Credit Veto: 5 confirmations, 10 observed weekdays of dwell; dual stress overrides immediately. Four-factor history without HY is provisional and resets on coverage change. Historical observation-date backtest, not point-in-time; thresholds not independently validated.'
 }
 
 def context_chart(rows,kind):
@@ -344,9 +364,9 @@ def context_chart(rows,kind):
 def compute(raw):
     actual=bool(raw.get('adline')); bkind='adline' if actual else 'proxy'
     series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':ratio(raw.get('vix',[]),raw.get('vix3m',[])),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
-    # Combine overlapping benchmark sources without mixing index and ETF price levels.
+    # Use SPY before the S&P 500 series is available; never splice price levels.
     benchmark=raw.get('sp500') or raw.get('spy',[])
-    aux={'benchmark':([x[0] for x in benchmark],[x[1] for x in benchmark]),'vix':dict(raw.get('vix',[])),'rsp':dict(raw.get('rsp',[]))}
+    aux={'benchmark':([x[0] for x in benchmark],[x[1] for x in benchmark]),'benchmark_alt':([x[0] for x in raw.get('spy',[])],[x[1] for x in raw.get('spy',[])]),'vix':dict(raw.get('vix',[])),'rsp':dict(raw.get('rsp',[]))}
     rules={k:RULES[bkind if k=='breadth' else k] for k in series}
     notes={k:NOTES[bkind if k=='breadth' else k] for k in series}
     history={}
@@ -358,7 +378,7 @@ def compute(raw):
         history[k]=hist
     dates=sorted({x[0] for arr in series.values() for x in arr if date.fromisoformat(x[0]).weekday()<5})
     indices={k:([x[0] for x in arr],arr) for k,arr in series.items()}
-    regimes=[]; detail={}; filt=RegimeFilter()
+    regimes=[]; detail={}; filt=RegimeFilter(); previous_reduced=None
     for d in dates:
         detail={}
         for k,(ds,arr) in indices.items():
@@ -368,8 +388,13 @@ def compute(raw):
             else: item=dict(history[k][obs[0]])
             detail[k]=dict(item,date=obs[0] if obs else None,value=obs[1] if obs else None)
         candidate,coverage,on,off,stress=candidate_from(detail)
+        reduced=detail['hy']['score'] is None
+        # A full-credit regime must not inherit a provisional green signal, or vice versa.
+        if previous_reduced is not None and reduced!=previous_reduced:
+            filt=RegimeFilter()
+        previous_reduced=reduced
         state=filt.update(d,candidate,stress)
-        regimes.append([d,state,coverage,on,off,candidate,filt.since,filt.streak,aggregate_momentum(detail),stress])
+        regimes.append([d,state,coverage,on,off,candidate,filt.since,filt.streak,aggregate_momentum(detail),stress,reduced])
     meta={k:dict(v) for k,v in META.items()}
     if actual: meta['breadth'].update(source='Configured A/D Line CSV',unit='net advances')
     current={k:dict(v) for k,v in detail.items()}
@@ -377,9 +402,10 @@ def compute(raw):
         if k not in current: current[k]={'score':None,'reason':'No data','date':None,'value':None,'momentum':'UNKNOWN'}
         elif current[k]['date'] and (date.today()-date.fromisoformat(current[k]['date'])).days>7: current[k].update(score=None,reason='Stale observation (>7 days)',momentum='UNKNOWN')
     candidate,coverage,on,off,stress=candidate_from(current)
-    regime=-1 if stress else filt.state if coverage>=4 else 0
+    reduced=current['hy']['score'] is None
+    regime=-1 if stress else filt.state if coverage>=4 and reduced==previous_reduced else 0
     macro_momentum=aggregate_momentum(current)
-    since=filt.since if coverage>=4 or stress else None
+    since=filt.since if (coverage>=4 and reduced==previous_reduced) or stress else None
     vix=raw.get('vix',[])
     spot={'date':vix[-1][0],'value':vix[-1][1]} if vix else None
     if spot: spot['stale']=(date.today()-date.fromisoformat(spot['date'])).days>7
@@ -391,7 +417,7 @@ def compute(raw):
         current[k],history[k]=context_chart(arr,k)
         rules[k]=RULES[k]; notes[k]=NOTES[k]
     rules['regime']=RULES['regime']; notes['regime']=NOTES['regime']
-    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':coverage,'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'rules':rules,'notes':notes,'history':history,'momentum':macro_momentum,'candidate':candidate,'regime_since':since,'confirmation':filt.streak,'stress_override':stress}
+    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':coverage,'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'rules':rules,'notes':notes,'history':history,'momentum':macro_momentum,'candidate':candidate,'regime_since':since,'confirmation':filt.streak,'stress_override':stress,'hy_missing':reduced,'model':'Credit Veto'}
 
 def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)

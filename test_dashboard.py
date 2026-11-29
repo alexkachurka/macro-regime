@@ -50,6 +50,25 @@ class Tests(unittest.TestCase):
     def test_dual_stress(self):
         detail={'vix':{'score':-1},'hy':{'score':-1},'oil':{'score':1},'yield':{'score':1},'breadth':{'score':1}}
         self.assertEqual(main.candidate_from(detail),(-1,5,3,2,True))
+    def test_credit_veto(self):
+        def result(hy,vix,oil,yld,breadth):
+            return main.candidate_from({k:{'score':v} for k,v in zip(('hy','vix','oil','yield','breadth'),(hy,vix,oil,yld,breadth))})[0]
+        self.assertEqual(result(1,1,1,-1,0),1)
+        self.assertEqual(result(0,1,1,1,0),0)
+        self.assertEqual(result(-1,1,1,1,1),0)
+        self.assertEqual(result(None,1,1,1,-1),1)
+        self.assertEqual(result(None,0,1,1,1),0)
+        self.assertIsNone(result(None,1,1,1,None))
+        self.assertEqual(result(None,-1,-1,-1,0),-1)
+    def test_no_credit_history_is_provisional(self):
+        days=[(date.today()-timedelta(days=i)).isoformat() for i in range(400,-1,-1) if (date.today()-timedelta(days=i)).weekday()<5]
+        def s(v):return [[d,v] for d in days]
+        raw={'oil':s(80.),'yield':s(3.),'vix':s(15.),'vix3m':s(20.),'rsp':s(100.),'spy':s(100.)}
+        result=main.compute(raw)
+        self.assertTrue(result['hy_missing'])
+        self.assertTrue(result['regimes'][-1][10])
+        self.assertEqual(result['coverage'],4)
+        self.assertEqual(result['verdict'],1)
     def test_empty(self):
         p=main.compute({});self.assertEqual((p['verdict'],p['coverage']),(0,0))
     def test_direction_and_stale(self):

@@ -7,6 +7,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(main.parse_csv('observation_date,DGS2\n2020-01-01,.\n2020-01-02,2.3\n2020-01-03,NaN\n',['DGS2']), [('2020-01-02',2.3)])
     def test_ratio_alignment(self):
         self.assertEqual(main.ratio([['2020-01-01',20],['2020-01-02',30]],[['2020-01-02',10]]),[['2020-01-02',3]])
+    def test_daily_cutoff(self):
+        from datetime import datetime, timezone
+        for d,before,after in [('2026-01-15',5,6),('2026-07-15',4,5)]:
+            y,m,day=map(int,d.split('-'))
+            self.assertNotEqual(main.due_day(datetime(y,m,day,before,59,tzinfo=timezone.utc)),d)
+            self.assertEqual(main.due_day(datetime(y,m,day,after,0,tzinfo=timezone.utc)),d)
     def test_empty(self):
         p=main.compute({});self.assertEqual((p['verdict'],p['coverage']),(0,0))
     def test_direction_and_stale(self):

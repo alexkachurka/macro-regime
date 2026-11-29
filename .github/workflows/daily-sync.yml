@@ -1,7 +1,8 @@
 name: Daily sync
 on:
   schedule:
-    - cron: '30 6 * * 1-6'
+    - cron: '0 1 * * *'
+      timezone: "America/New_York"
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,16 +12,29 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-      BREADTH_CSV_URL: ${{ secrets.BREADTH_CSV_URL }}
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install -r requirements.txt
-      - run: python -m unittest test_dashboard.py
-      - run: python main.py --sync-only
+      - name: Wake Render and verify the daily sync
+        env:
+          STATUS_URL: https://macro-regime-zihs.onrender.com/health/daily-sync
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, time, urllib.request
+          from zoneinfo import ZoneInfo
+          local = datetime.datetime.now(ZoneInfo('America/New_York'))
+          day = (local.date()-datetime.timedelta(days=int(local.hour<1))).isoformat()
+          deadline = time.monotonic() + 20*60
+          while time.monotonic() < deadline:
+              try:
+                  with urllib.request.urlopen(os.environ['STATUS_URL'],timeout=95) as response:
+                      status=json.load(response)
+                  print(status,flush=True)
+                  if status.get('day')==day and status.get('state')=='done':
+                      if status.get('errors'):
+                          raise SystemExit('One or more market sources failed')
+                      raise SystemExit(0)
+              except Exception as exc:
+                  print(type(exc).__name__,flush=True)
+              time.sleep(30)
+          raise SystemExit('Timed out waiting for daily sync')
+          PY

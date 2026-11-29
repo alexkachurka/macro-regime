@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bisect import bisect_right
 from contextlib import contextmanager
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 # Neon CLI writes .env.local (or an existing .env); deployment env takes precedence.
@@ -17,6 +18,7 @@ SQLITE = os.getenv('SQLITE_PATH', str(ROOT / 'macro.sqlite3'))
 FRED = {'oil':'DCOILBRENTEU','yield':'DGS2','vix':'VIXCLS','vix3m':'VXVCLS','hy':'BAMLH0A0HYM2','sp500':'SP500'}
 START = '2000-01-01'
 LOCK = threading.Lock()
+NY = ZoneInfo('America/New_York')
 STATE = {'running':False,'last_attempt':None,'errors':{},'last_success':None}
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -38,6 +40,7 @@ def init():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS observations (series TEXT NOT NULL, day TEXT NOT NULL, value DOUBLE PRECISION NOT NULL, PRIMARY KEY(series, day))')
         c.execute('CREATE TABLE IF NOT EXISTS sync_status (series TEXT PRIMARY KEY, updated TEXT NOT NULL)')
+        c.execute('CREATE TABLE IF NOT EXISTS daily_sync (day TEXT PRIMARY KEY, started TEXT NOT NULL, finished TEXT, errors TEXT NOT NULL DEFAULT \'{}\')')
 
 def persist(key, rows):
     if not rows: raise ValueError('No valid observations returned')
@@ -198,6 +201,39 @@ def compute(raw):
     regime=1 if len(vals)>=4 and on>=3 and on-off>=2 else -1 if len(vals)>=4 and off>=3 and off-on>=2 else 0
     return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual}
 
+def due_day(instant=None):
+    local=(instant or datetime.now(timezone.utc)).astimezone(NY)
+    return (local.date() - timedelta(days=int(local.hour<1))).isoformat()
+
+def read_daily_status(day=None):
+    day=day or due_day()
+    with connect() as c:
+        row=c.execute(sql('SELECT started, finished, errors FROM daily_sync WHERE day=?'),(day,)).fetchone()
+        last=c.execute("SELECT MAX(updated) FROM sync_status").fetchone()[0]
+    return {'day':day,'state':'done' if row and row[1] else 'running' if row else 'pending',
+            'started':row[0] if row else None,'finished':row[1] if row else None,
+            'errors':json.loads(row[2]) if row else {},'last_success':last}
+
+def run_daily():
+    day=due_day()
+    # Durable once-per-day claim. A process killed mid-sync may recover on a later
+    # startup after a 20-minute lease; successful/finished attempts never repeat.
+    cutoff=(datetime.now(timezone.utc)-timedelta(minutes=20)).isoformat(timespec='seconds')
+    started=now()
+    with connect() as c:
+        cur=c.execute(sql("INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}') ON CONFLICT(day) DO UPDATE SET started=excluded.started WHERE daily_sync.finished IS NULL AND daily_sync.started<?"),(day,started,cutoff))
+        claimed=cur.rowcount==1
+    if not claimed: return read_daily_status(day)['state']=='done'
+    errors={}
+    try:
+        sync()
+        errors=dict(STATE['errors'])
+    except Exception as e:
+        errors={'sync':type(e).__name__}
+    with connect() as c:
+        c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=? AND started=?'),(now(),json.dumps(errors),day,started))
+    return True
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self,body,ctype,status=200):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
@@ -212,25 +248,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path=urllib.parse.urlparse(self.path).path
         if path=='/health': return self.reply(b'ok','text/plain')
+        if path=='/health/daily-sync':
+            try: return self.reply(json.dumps(read_daily_status()).encode(),'application/json')
+            except Exception: return self.reply(b'{"state":"unavailable"}','application/json',503)
         if not self.authorized(): return
         if path=='/': return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
         if path=='/api/data':
             try:
-                raw,updated=load(); payload=compute(raw);payload.update(sync=dict(STATE),updated=updated)
+                raw,updated=load(); payload=compute(raw); daily=read_daily_status(); payload.update(sync={'running':daily['state']=='running','errors':daily['errors'],'last_success':daily['last_success'],'last_attempt':daily['started']},updated=updated)
                 return self.reply(json.dumps(payload,allow_nan=False).encode(),'application/json')
             except Exception as e: return self.reply(json.dumps({'error':type(e).__name__}).encode(),'application/json',500)
         return self.reply(b'Not found','text/plain',404)
     def do_POST(self):
         if not self.authorized(): return
-        if self.path=='/api/refresh':
-            attempt=STATE['last_attempt']; recent=attempt and (datetime.now(timezone.utc)-datetime.fromisoformat(attempt)).total_seconds()<300
-            if not recent and not STATE['running']: threading.Thread(target=sync,daemon=True).start()
-            return self.reply(b'{"accepted":true}','application/json',202)
         return self.reply(b'Not found','text/plain',404)
 
 def scheduler():
+    completed=None
     while True:
-        sync(); time.sleep(6*3600)
+        try:
+            day=due_day()
+            if completed!=day and run_daily():
+                completed=day
+        except Exception as e:
+            print('Daily scheduler:',type(e).__name__,flush=True)
+        time.sleep(60)
 
 if __name__=='__main__':
     if (os.getenv('RENDER') or '--sync-only' in sys.argv) and not DB:

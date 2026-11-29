@@ -2,7 +2,7 @@
 A minimal daily market dashboard with a Python HTTP server, SQLite/Postgres, historical observations, five signals, synchronized charts and custom date ranges. No frontend build step.
 
 ## Local run
-`python main.py` then open http://localhost:8000. Initial backfill starts immediately; missing series remain visibly unavailable. Server refreshes every six hours and on startup. Refresh button is throttled to five minutes.
+`python main.py` then open http://localhost:8000. The server checks the most recent due 01:00 America/New_York daily sync on startup and every minute while awake. A durable database claim prevents repeated collection. Missing series remain visibly unavailable. There is no manual refresh button.
 
 ## Replit
 Import these project files into a Python Replit. Click Run. The included `.replit` sets the web port. For continuously available updates, publish to a Reserved VM (costs may apply); add persistent PostgreSQL via Replit Database or another provider and set `DATABASE_URL` as a secret. Install `requirements.txt` (`pip install -r requirements.txt`) if using Postgres. Otherwise SQLite is stored in `macro.sqlite3`; use a persistent volume or back up that file because deployment filesystems may be ephemeral. A public deployment exposes the dashboard's market data; use a private deployment/access control where appropriate and check provider redistribution terms before publishing publicly.
@@ -22,7 +22,7 @@ See expandable methodology in UI or `signals()` in `main.py`. Equal weight. At l
 1. Create a free PostgreSQL project at https://console.neon.tech/ and copy its connection string (including SSL parameters).
 2. At https://dashboard.render.com/ select New > Blueprint, connect this repository and apply render.yaml. Supply DATABASE_URL when prompted. Set DASHBOARD_PASSWORD to a strong secret if restricting access to personal use; login with username macro.
 3. Open the assigned onrender.com URL. First backfill may take several minutes. Render free instances sleep when idle; history remains in Neon.
-4. To collect data even while Render sleeps, add DATABASE_URL as an Actions repository secret and enable the daily-sync workflow. Optionally add FRED_API_KEY and BREADTH_CSV_URL as Actions secrets too, matching the Render settings. Use Actions > Daily sync > Run workflow for an immediate backfill. Scheduled Actions are best effort; public repositories can have schedules disabled after inactivity.
+4. GitHub Actions wakes the deployed Render service every day at 01:00 America/New_York and waits for its daily sync status. DST is handled by GitHub and Python zoneinfo. The job requires no database secret because the server already has DATABASE_URL. A startup after a missed run catches up on the latest due day. The schedule is best effort; GitHub may delay runs or disable schedules on inactive public repos. If the deployment URL changes, update STATUS_URL in the workflow.
 5. Do not commit credentials or market data to the repository. Check provider terms for storage/redistribution (notably the ICE high-yield series); keep the dashboard private if required. Only use an authorized breadth feed.
 
 Render's free local filesystem is ephemeral; do not rely on SQLite there. The app requires DATABASE_URL on Render. Free plans have quotas and may change. The web service and database are external services; this repository does not itself provision Neon.

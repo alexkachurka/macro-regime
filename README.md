@@ -1,1 +1,28 @@
-# macro-regime
+# Macro Regime
+A minimal daily market dashboard with a Python HTTP server, SQLite/Postgres, historical observations, five signals, synchronized charts and custom date ranges. No frontend build step.
+
+## Local run
+`python main.py` then open http://localhost:8000. Initial backfill starts immediately; missing series remain visibly unavailable. Server refreshes every six hours and on startup. Refresh button is throttled to five minutes.
+
+## Replit
+Import these project files into a Python Replit. Click Run. The included `.replit` sets the web port. For continuously available updates, publish to a Reserved VM (costs may apply); add persistent PostgreSQL via Replit Database or another provider and set `DATABASE_URL` as a secret. Install `requirements.txt` (`pip install -r requirements.txt`) if using Postgres. Otherwise SQLite is stored in `macro.sqlite3`; use a persistent volume or back up that file because deployment filesystems may be ephemeral. A public deployment exposes the dashboard's market data; use a private deployment/access control where appropriate and check provider redistribution terms before publishing publicly.
+
+## Sources
+- FRED daily CSV: DCOILBRENTEU (Brent spot), DGS2 (2Y yield), VIXCLS and VXVCLS (30D and 3M implied volatility; proxy for futures curve), BAMLH0A0HYM2 (HY OAS), SP500 (benchmark). Set optional `FRED_API_KEY` for official API. Backfills available history since 2000; coverage varies by series and provider retention policies.
+- Stooq daily ETF closes, Yahoo chart fallback: RSP and SPY. Ratio is a proxy for relative breadth, not A/D line. Both data endpoints are best-effort and may block requests or require credentials.
+- Actual A/D line: set `BREADTH_CSV_URL` to a licensed/authorized CSV feed, or `BREADTH_CSV_PATH` to a local file. CSV must have `date,value` columns with ISO dates and cumulative A/D values. Once actual history is loaded, it replaces the proxy and is tracked separately; configure an ongoing source, otherwise stale data is excluded. Prefer an S&P 500 A/D line for benchmark alignment. Use provider data only with permission.
+
+## Signal method
+See expandable methodology in UI or `signals()` in `main.py`. Equal weight. At least four current signals and ≥3 in one direction with net ≥2 required for directional result. Otherwise unclear. Historical calculations use observation dates and latest revised values, not point-in-time publication vintages. Rules are heuristic, not validated. No dummy data is used in production. The app stores observations keyed by source and date; refreshes upsert corrections and preserve older rows that disappear from provider windows. No trade advice or automatic trading.
+
+## Checks
+`python -m unittest test_dashboard.py` runs offline synthetic tests. No real network data is embedded. External network and deployed runtime must be checked after import.
+
+## Free hosting (Render + Neon)
+1. Create a free PostgreSQL project at https://console.neon.tech/ and copy its connection string (including SSL parameters).
+2. At https://dashboard.render.com/ select New > Blueprint, connect this repository and apply render.yaml. Supply DATABASE_URL when prompted. Set DASHBOARD_PASSWORD to a strong secret if restricting access to personal use; login with username macro.
+3. Open the assigned onrender.com URL. First backfill may take several minutes. Render free instances sleep when idle; history remains in Neon.
+4. To collect data even while Render sleeps, add DATABASE_URL as an Actions repository secret and enable the daily-sync workflow. Optionally add FRED_API_KEY and BREADTH_CSV_URL as Actions secrets too, matching the Render settings. Use Actions > Daily sync > Run workflow for an immediate backfill. Scheduled Actions are best effort; public repositories can have schedules disabled after inactivity.
+5. Do not commit credentials or market data to the repository. Check provider terms for storage/redistribution (notably the ICE high-yield series); keep the dashboard private if required. Only use an authorized breadth feed.
+
+Render's free local filesystem is ephemeral; do not rely on SQLite there. The app requires DATABASE_URL on Render. Free plans have quotas and may change. The web service and database are external services; this repository does not itself provision Neon.

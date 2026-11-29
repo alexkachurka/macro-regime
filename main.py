@@ -95,6 +95,23 @@ def etf(key,ticker):
         rows=[(datetime.fromtimestamp(t,timezone.utc).date().isoformat(),float(v)) for t,v in zip(obj['timestamp'],values) if v is not None and math.isfinite(v)]
     persist(key,rows)
 
+def dollar_index():
+    # Actual ICE USD index, not futures or a trade-weighted dollar proxy.
+    for host in ('query1.finance.yahoo.com','query2.finance.yahoo.com'):
+        try:
+            url='https://'+host+'/v8/finance/chart/DX-Y.NYB?range=max&interval=1d'
+            obj=json.loads(fetch(url))['chart']['result'][0]
+            values=obj['indicators']['quote'][0]['close']
+            rows=[(datetime.fromtimestamp(ts,timezone.utc).date().isoformat(),float(v))
+                  for ts,v in zip(obj['timestamp'],values) if v is not None and math.isfinite(v)
+                  and datetime.fromtimestamp(ts,timezone.utc).date().isoformat()>=START]
+            if len(rows)<100: raise ValueError('Insufficient DXY history')
+            persist('dxy',rows)
+            return
+        except Exception:
+            continue
+    raise RuntimeError('DXY source unavailable')
+
 def actual_breadth():
     url=os.getenv('BREADTH_CSV_URL'); path=os.getenv('BREADTH_CSV_PATH')
     if not url and not path: return
@@ -105,7 +122,7 @@ def sync():
     if not LOCK.acquire(blocking=False): return
     STATE.update(running=True,last_attempt=now())
     jobs={k:(fred,k,v) for k,v in FRED.items()}
-    jobs.update(rsp=(etf,'rsp','rsp'),spy=(etf,'spy','spy'))
+    jobs.update(rsp=(etf,'rsp','rsp'),spy=(etf,'spy','spy'),dxy=(dollar_index,))
     if os.getenv('BREADTH_CSV_URL') or os.getenv('BREADTH_CSV_PATH'): jobs['adline']=(actual_breadth,)
     errors={}
     def task(k,job):
@@ -196,6 +213,40 @@ def chart_thresholds(series, kind):
     return [{'label':'Risk-on change threshold','color':'on','rows':upper if positive_above else lower},
             {'label':'Risk-off change threshold','color':'off','rows':lower if positive_above else upper}]
 
+RULES={
+ 'oil':'Risk off: 10-session rise >1.5% AND a recent high (last five-session max > previous 16-session max by 0.3%). Risk on: decline >1.5% AND no such high. Otherwise neutral. Brent spot, not futures.',
+ 'yield':'Risk off: 10-session rise >5 bp AND a recent high (last five-session max > previous 16-session max by 2 bp). Risk on: decline >5 bp AND no such high. Otherwise neutral. 2Y yield proxies Fed expectations.',
+ 'vix':'Risk off first: ratio >1 and 10-session change ≥−0.015, OR ratio >0.95 and change >0.05. Otherwise risk on if ratio ≤1 and change ≤0.02, OR change <−0.04. Otherwise neutral. 1.00 marks inversion. VIX/VIX3M is a spot implied-volatility tenor proxy, not the VIX futures curve. Latest daily VIX close is context only.',
+ 'hy':'Risk on: high-yield option-adjusted spread narrows >10 bp over 10 sessions. Risk off: widens >10 bp. Otherwise neutral. Widening indicates increasing credit stress.',
+ 'proxy':'Risk on: RSP/SPY rises >0.3% over 10 sessions. Risk off: falls >0.3%. Otherwise neutral. Positive divergence means breadth improves while the benchmark falls. Equal-weight/cap-weight relative performance is a proxy, NOT an actual advance/decline line.',
+ 'adline':'Risk on: A/D line rises by >5% of its 21-session range over 10 sessions. Risk off: falls by >5% of that range. Otherwise neutral. Positive divergence means breadth improves while the benchmark falls.',
+ 'sp500':'Context only; no regime vote. Shows price index, 10-session return, drawdown from the highest close in available stored history and 200-session moving average. Above/below the average describes trend, not a buy/sell rule. FRED supplies roughly 10 years of daily history; drawdown is not necessarily from the all-time high.',
+ 'dxy':'Context only; no regime vote. Shows ICE US Dollar Index, 10-session return and 200-session moving average. A stronger dollar can tighten global financial conditions, but there is no universal bullish/bearish threshold. Yahoo daily close; source availability may limit history.',
+ 'regime':'Five equally weighted votes. Risk on requires at least four available signals, at least three positive votes and net score ≥2; risk off is symmetric. Otherwise unclear. Data older than seven calendar days and insufficient history are excluded. Historical observation-date signals use revised data and are not a point-in-time backtest or validated predictive model. S&P 500 and DXY are context only.'
+}
+
+def context_chart(rows,kind):
+    high=None; total=0.; ma=[]; history={}
+    for i,(d,v) in enumerate(rows):
+        high=v if high is None else max(high,v)
+        total+=v
+        if i>=200: total-=rows[i-200][1]
+        avg=total/200 if i>=199 else None
+        if avg is not None: ma.append([d,avg])
+        change=v/rows[i-10][1]-1 if i>=10 and rows[i-10][1] else None
+        dd=v/high-1 if high else None
+        parts=[]
+        if change is not None: parts.append(f'10-session return {change:+.1%}')
+        if kind=='sp500' and dd is not None: parts.append(f'Drawdown {dd:.1%} from stored high')
+        if avg is not None: parts.append('Above 200-session MA' if v>avg else 'Below 200-session MA' if v<avg else 'At 200-session MA')
+        history[d]={'score':None,'reason':'; '.join(parts) or 'Insufficient history for trend'}
+    if not rows:
+        current={'score':None,'reason':'No data available','date':None,'value':None}
+    else:
+        d,v=rows[-1]; current=dict(history[d],date=d,value=v)
+        if (date.today()-date.fromisoformat(d)).days>7: current['reason']='Stale observation (>7 days); '+current['reason']
+    return current,history,[{'label':'200-session MA','color':'flat','rows':ma}]
+
 def compute(raw):
     actual=bool(raw.get('adline')); bkind='adline' if actual else 'proxy'
     series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':ratio(raw.get('vix',[]),raw.get('vix3m',[])),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
@@ -226,7 +277,24 @@ def compute(raw):
     if spot:
         spot['stale']=(date.today()-date.fromisoformat(spot['date'])).days>7
     thresholds={k:chart_thresholds(arr,bkind if k=='breadth' else k) for k,arr in series.items()}
-    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'thresholds':thresholds}
+    rules={k:RULES[bkind if k=='breadth' else k] for k in series}
+    history={}
+    for k,arr in series.items():
+        history[k]={}
+        for i,(d,v) in enumerate(arr):
+            s,why=signals(arr,i,bkind if k=='breadth' else k,bm)
+            history[k][d]={'score':s,'reason':why}
+    # Context is added only AFTER the five-vote regime calculation.
+    for k,title,source,url in [
+        ('sp500','S&P 500','FRED · SP500','https://fred.stlouisfed.org/series/SP500'),
+        ('dxy','US Dollar Index (DXY)','Yahoo Finance · DX-Y.NYB','https://finance.yahoo.com/quote/DX-Y.NYB/')]:
+        arr=raw.get(k,[])
+        series[k]=arr
+        meta[k]={'title':title,'unit':'index','source':source,'url':url,'context':True}
+        current[k],history[k],thresholds[k]=context_chart(arr,k)
+        rules[k]=RULES[k]
+    rules['regime']=RULES['regime']
+    return {'series':series,'benchmark':benchmark,'regimes':regimes,'current':current,'meta':meta,'verdict':regime,'coverage':len(vals),'on':on,'off':off,'actual_breadth':actual,'vix_spot':spot,'thresholds':thresholds,'rules':rules,'history':history}
 
 def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)
@@ -290,13 +358,29 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return
         return self.reply(b'Not found','text/plain',404)
 
+def bootstrap_dxy():
+    # One-time migration for an existing deployment after its daily sync.
+    with connect() as c:
+        if c.execute("SELECT 1 FROM observations WHERE series='dxy' LIMIT 1").fetchone(): return
+        claim=c.execute(sql("INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}') ON CONFLICT(day) DO NOTHING"),('bootstrap-dxy-v1',now()))
+        if claim.rowcount!=1: return
+    errors={}
+    try: dollar_index()
+    except Exception as exc: errors={'dxy':type(exc).__name__}
+    with connect() as c:
+        c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=?'),(now(),json.dumps(errors),'bootstrap-dxy-v1'))
+
 def scheduler():
     completed=None
+    bootstrapped=False
     while True:
         try:
             day=due_day()
             if completed!=day and run_daily():
                 completed=day
+            if not bootstrapped:
+                bootstrap_dxy()
+                bootstrapped=True
         except Exception as e:
             print('Daily scheduler:',type(e).__name__,flush=True)
         time.sleep(60)

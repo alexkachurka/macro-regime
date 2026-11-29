@@ -25,6 +25,17 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(breadth[1]['rows'][0][1],99.7)
         self.assertEqual(main.chart_thresholds(series,'vix')[0]['rows'][-1],[days[-1],1.0])
         self.assertEqual(main.compute({'vix':[[days[-1],23.45]]})['vix_spot']['value'],23.45)
+    def test_context_does_not_vote(self):
+        days=[(date.today()-timedelta(days=219-i)).isoformat() for i in range(220)]
+        rows=[[d,100+i] for i,d in enumerate(days)]
+        raw={'sp500':rows,'dxy':rows}
+        p=main.compute(raw)
+        self.assertEqual((p['coverage'],p['verdict']),(0,0))
+        self.assertEqual(p['series']['sp500'],rows)
+        self.assertTrue(p['meta']['dxy']['context'])
+        self.assertEqual(p['thresholds']['dxy'][0]['rows'][0],[days[199],199.5])
+        self.assertIn('Drawdown 0.0%',p['current']['sp500']['reason'])
+        self.assertIn('Context only',p['rules']['dxy'])
     def test_empty(self):
         p=main.compute({});self.assertEqual((p['verdict'],p['coverage']),(0,0))
     def test_direction_and_stale(self):

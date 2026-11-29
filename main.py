@@ -140,6 +140,7 @@ def yahoo_history(symbol, adjusted=False):
     first=date.fromisoformat(START); last=date.today()+timedelta(days=1)
     try: rows=yahoo_daily(symbol,first,last,adjusted)
     except Exception: rows=[]
+    original_first=rows[0][0] if rows else None
     # Check the recent endpoint first during an outage; avoid dozens of futile yearly requests.
     if not daily_quality(rows):
         recent=yahoo_daily(symbol,last-timedelta(days=45),last,adjusted)
@@ -150,7 +151,7 @@ def yahoo_history(symbol, adjusted=False):
     for year in range(first.year,last.year+1):
         a=max(first,date(year,1,1)); b=min(last,date(year+1,1,1))
         if a>=b: continue
-        if rows and b.isoformat()<=rows[0][0]: continue
+        if original_first and b.isoformat()<=original_first: continue
         duration=(b-a).days
         existing=sum(a.isoformat()<=d<b.isoformat() for d in by_day)
         if duration>=60 and existing>=duration*.5: continue

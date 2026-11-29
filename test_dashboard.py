@@ -126,6 +126,6 @@ class Tests(unittest.TestCase):
         stale={k:[[str(date.fromisoformat(d)-timedelta(days=60)),v] for d,v in a] for k,a in raw.items()}; result=main.compute(stale); self.assertEqual((result['verdict'],result['coverage']),(0,0))
     def test_no_lookahead(self):
         dates=[(date.today()-timedelta(days=29-i)).isoformat() for i in range(30)]
-        raw={'oil':[[d,100+i] for i,d in enumerate(dates)]}; p=main.compute(raw); q=main.compute({'oil':raw['oil'][:25]});self.assertEqual(p['regimes'][:25],q['regimes'])
+        raw={'oil':[[d,100+i] for i,d in enumerate(dates)]}; p=main.compute(raw); q=main.compute({'oil':raw['oil'][:25]});self.assertEqual([r for r in p['regimes'] if r[0]<=dates[24]],q['regimes'])
 
 if __name__=='__main__': unittest.main()

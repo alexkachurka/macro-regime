@@ -42,7 +42,7 @@ input[type=date]{width:126px}
 .chart-wrap{height:clamp(90px,calc((100dvh - 410px)/2),175px)}
 @media(max-width:1050px){.chart-wrap{height:150px}}
 @media(max-width:660px){.chart-wrap{height:175px}.vix-spot{font-size:11px}}
-.cards{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cards{grid-template-columns:repeat(3,minmax(0,1fr))}
 main{max-width:1800px}
 .card{position:relative}
 .card.state-context{background:var(--panel);border-color:var(--border);--accent:var(--blue)}
@@ -54,7 +54,7 @@ main{max-width:1800px}
 .card.rule-open .rule-pop{display:block}
 .tooltip{white-space:normal;max-width:calc(100% - 6px);line-height:1.35;z-index:8}
 .tooltip strong{display:block;margin-bottom:3px}.tooltip .hover-rule{font-size:10px;color:#c3cede;margin-top:4px}
-@media(max-width:1250px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.chart-wrap{height:150px}}
+@media(max-width:1050px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.chart-wrap{height:150px}}
 @media(max-width:660px){.cards{grid-template-columns:1fr}.chart-wrap{height:175px}}
 .momentum-head{min-width:130px;margin-right:auto;border-left:1px solid var(--border);padding-left:20px}
 .momentum-head .momentum-value{font-size:20px;font-weight:750;letter-spacing:-.04em;margin-top:5px}
@@ -67,11 +67,11 @@ main{max-width:1800px}
 .tooltip{max-width:calc(100% - 6px);z-index:10}.rule-pop{z-index:11}
 .reason{min-height:35px}
 .chart-wrap{height:clamp(85px,calc((100dvh - 440px)/2),168px)}
-@media(max-width:1250px){.chart-wrap{height:150px}}
+@media(max-width:1050px){.chart-wrap{height:150px}}
 @media(max-width:660px){.chart-wrap{height:175px}.momentum-head{border-left:0;padding-left:0}.hero{gap:9px}}
 </style></head><body><main><header><h1>Daily Macro Regime</h1><div class="status"><span id="sync">Connecting…</span></div></header><section class="hero"><div><div class="eyebrow">Current regime</div><div class="verdict flat" id="verdict">UNCLEAR</div><div class="muted" id="coverage">Waiting for source observations</div></div><div class="momentum-head"><div class="eyebrow">Macro momentum</div><div class="momentum-value missing" id="macro-momentum">—</div><div class="muted" id="regime-since"></div></div><div class="counts"><div class="count"><small>Risk on</small><strong class="on" id="on">–</strong></div><div class="count"><small>Risk off</small><strong class="off" id="off">–</strong></div><div class="count"><small>Neutral</small><strong class="flat" id="neutral">–</strong></div><div class="count"><small>Missing</small><strong class="missing" id="missing">–</strong></div></div></section><div class="banner" id="banner"></div><div class="toolbar"><div class="buttons" id="presets"><button data-days="30">1M</button><button data-days="90">3M</button><button data-days="180">6M</button><button data-days="365" class="active">1Y</button><button data-days="1826">5Y</button><button data-days="3653">10Y</button><button data-days="0">MAX</button></div><form class="dates" id="range-form"><span class="range-title">Custom range</span><label for="start">From</label><input type="date" id="start" required><label for="end">To</label><input type="date" id="end" required><button id="apply" type="submit">Apply</button></form></div><div id="range-error" role="status"></div><section class="cards" id="cards"></section></main><script>
-const $=x=>document.getElementById(x), keys=['oil','yield','vix','hy','breadth','sp500','dxy'];let payload=null,rangeDays=365,drawers=[],appliedRange=null,rangeEditing=false;const colors={line:'#8fb6f4',grid:'#263241',text:'#93a3b6',on:'#6bdeb0',off:'#ff8c90',flat:'#e4c287'};const format=(n,k)=>n==null?'—':k==='breadth'&&payload?.actual_breadth?n.toLocaleString('en-US',{maximumFractionDigits:0}):n.toLocaleString('en-US',{minimumFractionDigits:k==='vix'||k==='breadth'?3:2,maximumFractionDigits:k==='vix'||k==='breadth'?3:2});const label=n=>n===1?'RISK ON':n===-1?'RISK OFF':n===0?'NEUTRAL':'NO DATA';const klass=n=>n===1?'on':n===-1?'off':n===0?'flat':'missing';const iso=d=>d.toISOString().slice(0,10);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function bounds(){const dates=Object.values(payload?.series||{}).filter(s=>s.length);const lo=dates.map(s=>s[0][0]).sort()[0],hi=dates.map(s=>s.at(-1)[0]).sort().at(-1);return[lo||'2000-01-01',hi||iso(new Date())]}
+const $=x=>document.getElementById(x), keys=['oil','yield','vix','hy','breadth'];let payload=null,rangeDays=365,drawers=[],appliedRange=null,rangeEditing=false;const colors={line:'#8fb6f4',grid:'#263241',text:'#93a3b6',on:'#6bdeb0',off:'#ff8c90',flat:'#e4c287'};const format=(n,k)=>n==null?'—':k==='breadth'&&payload?.actual_breadth?n.toLocaleString('en-US',{maximumFractionDigits:0}):n.toLocaleString('en-US',{minimumFractionDigits:k==='vix'||k==='breadth'?3:2,maximumFractionDigits:k==='vix'||k==='breadth'?3:2});const label=n=>n===1?'RISK ON':n===-1?'RISK OFF':n===0?'NEUTRAL':'NO DATA';const klass=n=>n===1?'on':n===-1?'off':n===0?'flat':'missing';const iso=d=>d.toISOString().slice(0,10);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function bounds(){const dates=keys.map(k=>payload?.series?.[k]||[]).filter(s=>s.length);const lo=dates.map(s=>s[0][0]).sort()[0],hi=dates.map(s=>s.at(-1)[0]).sort().at(-1);return[lo||'2000-01-01',hi||iso(new Date())]}
 function presetRange(days){const [min,max]=bounds(),d=new Date(max+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-days);return [days?((iso(d)<min)?min:iso(d)):min,max]}
 function showRange(){if(!appliedRange)return;$('start').value=appliedRange[0];$('end').value=appliedRange[1];$('range-form').classList.remove('editing');rangeEditing=false;$('range-error').textContent=''}
 function highlightPreset(){document.querySelectorAll('[data-days]').forEach(b=>b.classList.toggle('active',rangeDays!==null&&Number(b.dataset.days)===rangeDays))}

@@ -82,6 +82,30 @@ main{max-width:1800px}
 .legend .sp-line:before{content:'';display:inline-block;width:12px;border-top:2px solid currentColor;vertical-align:middle;margin-right:4px}
 .range-coverage{font-size:10px;color:var(--muted);margin-top:4px}
 .legend .provisional{color:var(--muted)}.legend .provisional:before{content:'';display:inline-block;width:10px;height:10px;border:1px solid var(--muted);background:repeating-linear-gradient(135deg,transparent 0 2px,#93a3b6 2px 3px);vertical-align:middle;margin-right:3px}
+
+/* Fit the six-card dashboard to a laptop's actual browser viewport. */
+@media (min-width:1000px) and (max-height:850px){
+ main{height:100dvh;min-height:580px;display:flex;flex-direction:column;padding:8px 14px 10px}
+ header{flex:none;margin-bottom:6px}
+ .hero{flex:none;padding:6px 12px;margin-bottom:6px;gap:10px}
+ .verdict{font-size:32px;margin:1px 0 2px}
+ .momentum-head{padding-left:12px}.momentum-head .momentum-value{font-size:18px;margin-top:2px}
+ .count strong{font-size:20px}.counts{gap:12px}
+ .banner{flex:none;margin-bottom:4px}
+ .toolbar{flex:none;margin-bottom:6px;gap:4px}
+ .toolbar button,.toolbar input{padding:4px 6px}
+ .dates{padding:2px 4px}
+ .cards{flex:1 1 auto;min-height:0;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:7px}
+ .card{display:flex;flex-direction:column;padding:8px 10px;min-height:0}
+ .card-header,.value,.momentum-line,.reason,.source,.legend,.range-coverage{flex:none}
+ .value{font-size:22px;margin-top:2px}
+ .momentum-line{margin-top:1px}
+ .reason{min-height:0;font-size:10px;line-height:1.25;margin-top:2px}
+ .chart-wrap{flex:1 1 0;min-height:76px;height:auto;margin-top:4px}
+ .source,.legend{margin-top:3px}
+ .legend{gap:6px;flex-wrap:wrap}
+ .range-coverage{font-size:9px;line-height:1.2;margin-top:2px}
+}
 </style></head><body><main><header><h1>Daily Macro Regime</h1><div class="status"><span id="sync">Connecting…</span></div></header><section class="hero"><div><div class="eyebrow">Current regime</div><div class="verdict flat" id="verdict">UNCLEAR</div><div class="muted" id="coverage">Waiting for source observations</div></div><div class="momentum-head"><div class="eyebrow">Macro momentum</div><div class="momentum-value missing" id="macro-momentum">—</div><div class="muted" id="regime-since"></div></div><div class="counts"><div class="count"><small>Risk on</small><strong class="on" id="on">–</strong></div><div class="count"><small>Risk off</small><strong class="off" id="off">–</strong></div><div class="count"><small>Neutral</small><strong class="flat" id="neutral">–</strong></div><div class="count"><small>Missing</small><strong class="missing" id="missing">–</strong></div></div></section><div class="banner" id="banner"></div><div class="toolbar"><div class="buttons" id="presets"><button data-days="30">1M</button><button data-days="90">3M</button><button data-days="180">6M</button><button data-days="365" class="active">1Y</button><button data-days="1826">5Y</button><button data-days="3653">10Y</button><button data-days="0">MAX</button></div><form class="dates" id="range-form"><span class="range-title">Custom range</span><label for="start">From</label><input type="date" id="start" required><label for="end">To</label><input type="date" id="end" required><button id="apply" type="submit">Apply</button></form></div><div id="range-error" role="status"></div><section class="cards" id="cards"></section></main><script>
 const $=x=>document.getElementById(x), keys=['oil','yield','vix','hy','breadth'];let payload=null,rangeDays=365,drawers=[],appliedRange=null,rangeEditing=false;const colors={line:'#8fb6f4',grid:'#263241',text:'#93a3b6',on:'#6bdeb0',off:'#ff8c90',flat:'#e4c287'};const format=(n,k)=>n==null?'—':k==='breadth'&&payload?.actual_breadth?n.toLocaleString('en-US',{maximumFractionDigits:0}):n.toLocaleString('en-US',{minimumFractionDigits:k==='vix'||k==='breadth'?3:2,maximumFractionDigits:k==='vix'||k==='breadth'?3:2});const label=n=>n===1?'RISK ON':n===-1?'RISK OFF':n===0?'NEUTRAL':'NO DATA';const klass=n=>n===1?'on':n===-1?'off':n===0?'flat':'missing';const iso=d=>d.toISOString().slice(0,10);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function bounds(){const dates=keys.map(k=>payload?.series?.[k]||[]).filter(s=>s.length);const lo=dates.map(s=>s[0][0]).sort()[0],hi=dates.map(s=>s.at(-1)[0]).sort().at(-1);return[lo||'2000-01-01',hi||iso(new Date())]}

@@ -81,6 +81,41 @@ class Tests(unittest.TestCase):
         self.assertTrue(result['regimes'][-1][10])
         self.assertEqual(result['coverage'],4)
         self.assertEqual(result['verdict'],1)
+    def test_retry_backoff_and_durable_claim(self):
+        import tempfile
+        from unittest.mock import patch
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as directory, patch.object(main,'DB',None), patch.object(main,'SQLITE',directory+'/test.sqlite3'):
+            main.init()
+            instant=datetime(2026,1,15,6,tzinfo=timezone.utc)
+            day='2026-01-15'
+            started,attempts,errors=main.claim_daily(day,instant)
+            self.assertEqual((attempts,errors),(1,{}))
+            self.assertIsNone(main.claim_daily(day,instant+timedelta(minutes=1)))
+            main.finish_daily(day,started,attempts,{'hy':'TimeoutError'},instant)
+            status=main.read_daily_status(day)
+            self.assertEqual(status['state'],'retry_wait')
+            self.assertIsNone(status['last_success'])
+            self.assertIsNone(main.claim_daily(day,instant+timedelta(minutes=4)))
+            start2,a2,failed=main.claim_daily(day,instant+timedelta(minutes=5))
+            self.assertEqual((a2,failed),(2,{'hy':'TimeoutError'}))
+            main.finish_daily(day,start2,a2,{},instant+timedelta(minutes=6))
+            self.assertEqual(main.read_daily_status(day)['state'],'done')
+            self.assertIsNone(main.claim_daily(day,instant+timedelta(hours=5)))
+            self.assertEqual(main.retry_delay(99),60)
+    def test_interrupted_sync_lease(self):
+        import tempfile
+        from unittest.mock import patch
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as directory, patch.object(main,'DB',None), patch.object(main,'SQLITE',directory+'/test.sqlite3'):
+            main.init()
+            instant=datetime(2026,1,15,6,tzinfo=timezone.utc)
+            day='2026-01-15'
+            first=main.claim_daily(day,instant)
+            second=main.claim_daily(day,instant+timedelta(minutes=61))
+            self.assertEqual(second[1],2)
+            self.assertFalse(main.finish_daily(day,first[0],1,{},instant+timedelta(minutes=62)))
+            self.assertEqual(main.read_daily_status(day)['state'],'running')
     def test_empty(self):
         p=main.compute({});self.assertEqual((p['verdict'],p['coverage']),(0,0))
     def test_direction_and_stale(self):

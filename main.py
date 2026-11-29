@@ -20,6 +20,9 @@ START = '2000-01-01'
 LOCK = threading.Lock()
 NY = ZoneInfo('America/New_York')
 STATE = {'running':False,'last_attempt':None,'errors':{},'last_success':None}
+RETRY_MINUTES=(5,15,30,60)
+LEASE_MINUTES=60
+LAST_PAYLOAD=None
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
 @contextmanager
@@ -41,8 +44,24 @@ def init():
         c.execute('CREATE TABLE IF NOT EXISTS observations (series TEXT NOT NULL, day TEXT NOT NULL, value DOUBLE PRECISION NOT NULL, PRIMARY KEY(series, day))')
         c.execute('CREATE TABLE IF NOT EXISTS sync_status (series TEXT PRIMARY KEY, updated TEXT NOT NULL)')
         c.execute('CREATE TABLE IF NOT EXISTS daily_sync (day TEXT PRIMARY KEY, started TEXT NOT NULL, finished TEXT, errors TEXT NOT NULL DEFAULT \'{}\')')
+        c.execute('CREATE TABLE IF NOT EXISTS daily_retry (day TEXT PRIMARY KEY, attempts INTEGER NOT NULL, next_retry TEXT)')
+
+def retry(fn, delays=(2,5)):
+    for delay in (*delays,None):
+        try: return fn()
+        except Exception:
+            if delay is None: raise
+            time.sleep(delay)
 
 def persist(key, rows):
+    if not rows: raise ValueError('No valid observations returned')
+    if key in FRED or key in ('rsp','spy','dxy','adline'):
+        if rows[-1][0]<(date.today()-timedelta(days=7)).isoformat():
+            raise ValueError('Source returned stale observations')
+    # Retry the same already fetched payload; transactions and upserts are idempotent.
+    return retry(lambda: persist_once(key,rows))
+
+def persist_once(key, rows):
     if not rows: raise ValueError('No valid observations returned')
     with connect() as c:
         cur=c.cursor()
@@ -121,6 +140,11 @@ def yahoo_history(symbol, adjusted=False):
     first=date.fromisoformat(START); last=date.today()+timedelta(days=1)
     try: rows=yahoo_daily(symbol,first,last,adjusted)
     except Exception: rows=[]
+    # Check the recent endpoint first during an outage; avoid dozens of futile yearly requests.
+    if not daily_quality(rows):
+        recent=yahoo_daily(symbol,last-timedelta(days=45),last,adjusted)
+        if recent[-1][0]<(date.today()-timedelta(days=7)).isoformat(): raise ValueError('Stale Yahoo history')
+        rows=sorted(dict(rows+recent).items())
     # Explicit yearly requests repair sparse responses rather than invent observations.
     by_day=dict(rows)
     for year in range(first.year,last.year+1):
@@ -156,15 +180,17 @@ def actual_breadth():
     text=fetch(url) if url else Path(path).read_text(encoding='utf-8-sig')
     persist('adline',parse_csv(text,['value','adline','ad_line','advance_decline_line','close']))
 
-def sync():
-    if not LOCK.acquire(blocking=False): return
+def sync(only=None):
+    if not LOCK.acquire(blocking=False): raise RuntimeError('Sync already running')
     STATE.update(running=True,last_attempt=now())
     jobs={k:(fred,k,v) for k,v in FRED.items()}
     jobs.update(rsp=(etf,'rsp','rsp'),spy=(etf,'spy','spy'),dxy=(dollar_index,))
     if os.getenv('BREADTH_CSV_URL') or os.getenv('BREADTH_CSV_PATH'): jobs['adline']=(actual_breadth,)
+    if os.getenv('HY_CSV_URL') or os.getenv('HY_CSV_PATH'): jobs['hy_archive']=(hy_archive,)
+    if only is not None: jobs={k:v for k,v in jobs.items() if k in only}
     errors={}
     def task(k,job):
-        try: job[0](*job[1:])
+        try: retry(lambda: job[0](*job[1:]),delays=(3,))
         except Exception as e:
             # Do not expose connection strings, API keys or feed credentials.
             return k,type(e).__name__
@@ -173,10 +199,8 @@ def sync():
             for f in [ex.submit(task,k,j) for k,j in jobs.items()]:
                 e=f.result()
                 if e: errors[e[0]]=e[1]
-        if os.getenv('HY_CSV_URL') or os.getenv('HY_CSV_PATH'):
-            try: hy_archive()
-            except Exception as exc: errors['hy_archive']=type(exc).__name__
-        STATE.update(errors=errors,last_success=now() if len(errors)<len(jobs) else STATE['last_success'])
+        STATE.update(errors=errors,last_success=now() if not errors else STATE['last_success'])
+        return errors
     finally:
         STATE['running']=False; LOCK.release()
 
@@ -424,34 +448,64 @@ def due_day(instant=None):
     local=(instant or datetime.now(timezone.utc)).astimezone(NY)
     return (local.date() - timedelta(days=int(local.hour<1))).isoformat()
 
+def retry_delay(attempts):
+    return RETRY_MINUTES[min(max(attempts-1,0),len(RETRY_MINUTES)-1)]
+
 def read_daily_status(day=None):
     day=day or due_day()
     with connect() as c:
         row=c.execute(sql('SELECT started, finished, errors FROM daily_sync WHERE day=?'),(day,)).fetchone()
-        last=c.execute("SELECT MAX(updated) FROM sync_status").fetchone()[0]
-    return {'day':day,'state':'done' if row and row[1] else 'running' if row else 'pending',
-            'started':row[0] if row else None,'finished':row[1] if row else None,
-            'errors':json.loads(row[2]) if row else {},'last_success':last}
+        info=c.execute(sql('SELECT attempts,next_retry FROM daily_retry WHERE day=?'),(day,)).fetchone()
+        last=c.execute("SELECT MAX(finished) FROM daily_sync WHERE day NOT LIKE 'bootstrap-%' AND errors='{}'").fetchone()[0]
+        partial=c.execute('SELECT MAX(updated) FROM sync_status').fetchone()[0]
+    errors=json.loads(row[2]) if row else {}
+    state='pending' if not row else 'running' if not row[1] else 'retry_wait' if errors else 'done'
+    return {'day':day,'state':state,'started':row[0] if row else None,'finished':row[1] if row else None,
+            'errors':errors,'last_success':last,'last_partial_success':partial,'attempts':info[0] if info else 0,
+            'next_retry':info[1] if info and state=='retry_wait' else None}
+
+def claim_daily(day, instant=None):
+    instant=instant or datetime.now(timezone.utc)
+    started=instant.isoformat(timespec='seconds')
+    cutoff=(instant-timedelta(minutes=LEASE_MINUTES)).isoformat(timespec='seconds')
+    with connect() as c:
+        cur=c.execute(sql("""INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}')
+            ON CONFLICT(day) DO UPDATE SET started=excluded.started,finished=NULL
+            WHERE (daily_sync.finished IS NULL AND daily_sync.started<?)
+               OR (daily_sync.finished IS NOT NULL AND daily_sync.errors<>'{}'
+                   AND NOT EXISTS (SELECT 1 FROM daily_retry WHERE day=excluded.day AND next_retry>?))"""),
+            (day,started,cutoff,started))
+        if cur.rowcount!=1: return None
+        c.execute(sql('INSERT INTO daily_retry(day,attempts,next_retry) VALUES (?,1,NULL) ON CONFLICT(day) DO UPDATE SET attempts=daily_retry.attempts+1,next_retry=NULL'),(day,))
+        attempts=c.execute(sql('SELECT attempts FROM daily_retry WHERE day=?'),(day,)).fetchone()[0]
+        errors=json.loads(c.execute(sql('SELECT errors FROM daily_sync WHERE day=?'),(day,)).fetchone()[0])
+    return started,attempts,errors
+
+def finish_daily(day,started,attempts,errors,instant=None):
+    instant=instant or datetime.now(timezone.utc)
+    finished=instant.isoformat(timespec='seconds')
+    next_retry=(instant+timedelta(minutes=retry_delay(attempts))).isoformat(timespec='seconds') if errors else None
+    def write():
+        with connect() as c:
+            cur=c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=? AND started=?'),(finished,json.dumps(errors),day,started))
+            if cur.rowcount!=1: return False
+            c.execute(sql('UPDATE daily_retry SET next_retry=? WHERE day=?'),(next_retry,day))
+        return True
+    return retry(write)
 
 def run_daily():
     day=due_day()
-    # Durable once-per-day claim. A process killed mid-sync may recover on a later
-    # startup after a 20-minute lease; successful/finished attempts never repeat.
-    cutoff=(datetime.now(timezone.utc)-timedelta(minutes=20)).isoformat(timespec='seconds')
-    started=now()
-    with connect() as c:
-        cur=c.execute(sql("INSERT INTO daily_sync(day,started,errors) VALUES (?,?,'{}') ON CONFLICT(day) DO UPDATE SET started=excluded.started WHERE daily_sync.finished IS NULL AND daily_sync.started<?"),(day,started,cutoff))
-        claimed=cur.rowcount==1
-    if not claimed: return read_daily_status(day)['state']=='done'
-    errors={}
-    try:
-        sync()
-        errors=dict(STATE['errors'])
-    except Exception as e:
-        errors={'sync':type(e).__name__}
-    with connect() as c:
-        c.execute(sql('UPDATE daily_sync SET finished=?,errors=? WHERE day=? AND started=?'),(now(),json.dumps(errors),day,started))
-    return True
+    claim=claim_daily(day)
+    if claim is None: return read_daily_status(day)['state']=='done'
+    started,attempts,previous=claim
+    # A failed source is retried independently; after an interrupted initial
+    # attempt replay all jobs. Never consider partial success a completed day.
+    only=set(previous) if previous and 'sync' not in previous else None
+    try: errors=sync(only)
+    except Exception as exc: errors={'sync':type(exc).__name__}
+    if not finish_daily(day,started,attempts,errors): return False
+    return not errors
+
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self,body,ctype,status=200):
@@ -473,10 +527,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return
         if path=='/': return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
         if path=='/api/data':
+            global LAST_PAYLOAD
             try:
-                raw,updated=load(); payload=compute(raw); daily=read_daily_status(); payload.update(sync={'running':daily['state']=='running','errors':daily['errors'],'last_success':daily['last_success'],'last_attempt':daily['started']},updated=updated)
-                return self.reply(json.dumps(payload,allow_nan=False).encode(),'application/json')
-            except Exception as e: return self.reply(json.dumps({'error':type(e).__name__}).encode(),'application/json',500)
+                raw,updated=load(); payload=compute(raw); daily=read_daily_status()
+                payload.update(sync=dict(daily,running=daily['state']=='running',last_attempt=daily['started'],db_unavailable=False),updated=updated)
+                body=json.dumps(payload,allow_nan=False).encode()
+                LAST_PAYLOAD=payload
+                return self.reply(body,'application/json')
+            except Exception as e:
+                if LAST_PAYLOAD is not None:
+                    cached=dict(LAST_PAYLOAD,sync=dict(LAST_PAYLOAD['sync'],running=False,db_unavailable=True,state='unavailable'))
+                    return self.reply(json.dumps(cached,allow_nan=False).encode(),'application/json')
+                return self.reply(json.dumps({'error':type(e).__name__}).encode(),'application/json',503)
         return self.reply(b'Not found','text/plain',404)
     def do_POST(self):
         if not self.authorized(): return
@@ -499,8 +561,12 @@ def bootstrap_dxy():
 def scheduler():
     completed=None
     bootstrapped=False
+    initialized=False
     while True:
         try:
+            if not initialized:
+                init()
+                initialized=True
             day=due_day()
             if completed!=day and run_daily():
                 completed=day
@@ -514,8 +580,8 @@ def scheduler():
 if __name__=='__main__':
     if (os.getenv('RENDER') or '--sync-only' in sys.argv) and not DB:
         raise SystemExit('DATABASE_URL required for persistent hosted storage')
-    init()
     if '--sync-only' in sys.argv:
+        init()
         sync(); print(json.dumps(STATE))
         sys.exit(1 if STATE['errors'] else 0)
     threading.Thread(target=scheduler,daemon=True).start()

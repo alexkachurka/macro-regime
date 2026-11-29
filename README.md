@@ -20,4 +20,4 @@ python -m unittest test_dashboard.py
 python main.py
 ```
 
-Render + Neon PostgreSQL (`DATABASE_URL`); GitHub Actions wakes Render daily at 01:00 New York time. Optional `FRED_API_KEY`, `DASHBOARD_PASSWORD`, authorized `BREADTH_CSV_URL` or `BREADTH_CSV_PATH`. SQLite for local use only. Data: FRED, Stooq, Yahoo. Respect provider terms, especially ICE internal-use restrictions; restrict access unless redistribution is authorized. Never commit secrets or raw licensed data.
+Render + Neon PostgreSQL (`DATABASE_URL`); GitHub Actions starts sync at 01:00 New York time and rechecks throughout the day. Failed sources retry independently (5/15/30/60-minute backoff); DB writes are idempotent. Full success is recorded only after all sources succeed. Optional `FRED_API_KEY`, `DASHBOARD_PASSWORD`, authorized `BREADTH_CSV_URL` or `BREADTH_CSV_PATH`. SQLite for local use only. Data: FRED, Stooq, Yahoo. Respect provider terms, especially ICE internal-use restrictions; restrict access unless redistribution is authorized. Never commit secrets or raw licensed data.

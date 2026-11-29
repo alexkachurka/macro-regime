@@ -3,6 +3,8 @@ on:
   schedule:
     - cron: '0 1 * * *'
       timezone: "America/New_York"
+    - cron: '10 2,4,8,12,18,23 * * *'
+      timezone: "America/New_York"
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,12 +31,15 @@ jobs:
                   with urllib.request.urlopen(os.environ['STATUS_URL'],timeout=95) as response:
                       status=json.load(response)
                   print(status,flush=True)
-                  if status.get('day')==day and status.get('state')=='done':
-                      if status.get('errors'):
-                          raise SystemExit('One or more market sources failed')
+                  if status.get('day')==day and status.get('state')=='done' and not status.get('errors'):
                       raise SystemExit(0)
               except Exception as exc:
                   print(type(exc).__name__,flush=True)
               time.sleep(30)
-          raise SystemExit('Timed out waiting for daily sync')
+          # Early checks are recovery opportunities, not success claims. Only
+          # flag persistent failure after the final daily check (or manual run).
+          local = datetime.datetime.now(ZoneInfo('America/New_York'))
+          if local.hour>=23 or os.getenv('GITHUB_EVENT_NAME')=='workflow_dispatch':
+              raise SystemExit('Daily sync still incomplete; automatic retry will continue')
+          print('Daily sync incomplete; later scheduled checks will wake the service again',flush=True)
           PY

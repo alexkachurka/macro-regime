@@ -1,6 +1,6 @@
 # Daily Macro Regime
 
-[Dashboard](https://macro-regime-zihs.onrender.com)
+**Live deployment:** [macro-regime-zihs.onrender.com](https://macro-regime-zihs.onrender.com)
 
 Five daily market-risk signals: Brent, US 2Y, VIX/VIX3M, HY OAS, and RSP/SPY breadth (proxy). Condition + Momentum; S&P 500 overlay for context.
 

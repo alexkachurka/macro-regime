@@ -21,27 +21,29 @@ class Tests(unittest.TestCase):
         sparse=[[str(date.today()-timedelta(days=14*(24-i))),100.] for i in range(25)]
         self.assertIsNone(main.signal_details(sparse,24,'hy',{})[0])
         self.assertEqual(main.compute({'vix':[[days[-1],23.45]]})['vix_spot']['value'],23.45)
-    def test_vix_short_momentum_preserves_condition(self):
-        days=[(date(2026,11,27)-timedelta(days=i)).isoformat() for i in range(40,-1,-1) if (date(2026,11,27)-timedelta(days=i)).weekday()<5]
-        def signal(recent, prior, recent_ratio, prior_ratio):
-            spot=dict.fromkeys(days,17.)
-            ratios=dict.fromkeys(days,.90)
-            for d in days[-8:-5]:
-                spot[d]=prior
-                ratios[d]=prior_ratio
-            for d in days[-5:]:
-                spot[d]=recent
-                ratios[d]=recent_ratio
-            return main.signal_details([[d,ratios[d]] for d in days],len(days)-1,'vix',{'vix':spot})
-        # Volatility is still elevated despite improving short-term momentum.
-        score,why,trend=signal(25.,35.,1.04,1.12)
-        self.assertEqual((score,trend),(-1,'IMPROVING'))
-        self.assertIn('5-session momentum (3-day averages)',why)
-        self.assertEqual(signal(35.,25.,1.12,1.04)[::2],(-1,'DETERIORATING'))
-        self.assertEqual(signal(25.,35.,1.12,1.04)[::2],(-1,'MIXED'))
-        self.assertEqual(signal(25.,25.,1.04,1.04)[::2],(-1,'STABLE'))
-        # Monthly ratio increase still prevents Risk On even when momentum improves.
-        self.assertEqual(signal(17.,25.,.95,1.10)[::2],(0,'IMPROVING'))
+    def test_vix_futures_condition_and_momentum(self):
+        days=[(date(2026,11,27)-timedelta(days=i)).isoformat() for i in range(14,-1,-1) if (date(2026,11,27)-timedelta(days=i)).weekday()<5]
+        def signal(recent,prior):
+            rows=[[d,prior if i<len(days)-3 else recent] for i,d in enumerate(days)]
+            return main.signal_details(rows,len(rows)-1,'vix',{'vix':dict.fromkeys(days,50.)})
+        self.assertEqual(signal(.9712,1.06)[::2],(1,'IMPROVING'))
+        self.assertEqual(signal(1.04,.94)[::2],(-1,'DETERIORATING'))
+        self.assertEqual(signal(1.00,1.00)[::2],(0,'STABLE'))
+        self.assertEqual(signal(.98,.98)[0],0)
+        self.assertEqual(signal(1.02,1.02)[0],0)
+        self.assertEqual(main.signal_details([[days[-1],.97]],0,'vix',{})[::2],(1,'UNKNOWN'))
+        self.assertIsNone(main.compute({'vix':[[days[-1],20.]],'vix3m':[[days[-1],25.]]})['current']['vix']['score'])
+
+    def test_vx_contract_parse_and_roll(self):
+        d=date(2026,11,18); e=date(2026,12,16); f=date(2027,1,20)
+        self.assertEqual(main.vx_nominal_expiry(date(2026,12,1)),e)
+        rows=main.parse_vx_contract('Trade Date,Settle\n11/17/2026,20.2\n11/18/2026,30\n11/16/2026,0\n',d)
+        self.assertEqual(rows,{d-timedelta(days=1):20.2})
+        prior=d-timedelta(days=1)
+        contracts={d:{prior:20.2},e:{prior:20.8,d:21.},f:{prior:22.,d:22.}}
+        self.assertEqual(main.build_vx_curve(contracts,prior,d),[(prior.isoformat(),20.2/20.8),(d.isoformat(),21./22.)])
+        del contracts[e][prior]
+        self.assertEqual(main.build_vx_curve(contracts,prior,d),[(d.isoformat(),21./22.)])
 
     def test_daily_quality_and_oil_momentum(self):
         end=date.today()
@@ -97,7 +99,7 @@ class Tests(unittest.TestCase):
     def test_no_credit_history_is_provisional(self):
         days=[(date.today()-timedelta(days=i)).isoformat() for i in range(400,-1,-1) if (date.today()-timedelta(days=i)).weekday()<5]
         def s(v):return [[d,v] for d in days]
-        raw={'oil':s(80.),'yield':s(3.),'vix':s(15.),'vix3m':s(20.),'rsp':s(100.),'spy':s(100.)}
+        raw={'oil':s(80.),'yield':s(3.),'vix':s(15.),'vx_curve':s(.95),'rsp':s(100.),'spy':s(100.)}
         result=main.compute(raw)
         self.assertTrue(result['hy_missing'])
         self.assertTrue(result['regimes'][-1][10])
@@ -143,7 +145,7 @@ class Tests(unittest.TestCase):
     def test_direction_and_stale(self):
         days=[(date.today()-timedelta(days=i)).isoformat() for i in range(400,-1,-1) if (date.today()-timedelta(days=i)).weekday()<5]
         def s(f):return [[d,f(i)] for i,d in enumerate(days)]
-        raw={'oil':s(lambda i:80.),'yield':s(lambda i:3.),'hy':s(lambda i:3.),'vix':s(lambda i:15.),'vix3m':s(lambda i:20.),'rsp':s(lambda i:100+i*.5),'spy':s(lambda i:100+i*.2)}
+        raw={'oil':s(lambda i:80.),'yield':s(lambda i:3.),'hy':s(lambda i:3.),'vix':s(lambda i:15.),'vx_curve':s(lambda i:.95),'rsp':s(lambda i:100+i*.5),'spy':s(lambda i:100+i*.2)}
         result=main.compute(raw); self.assertEqual(result['verdict'],1);self.assertEqual(result['coverage'],5)
         stale={k:[[str(date.fromisoformat(d)-timedelta(days=60)),v] for d,v in a] for k,a in raw.items()}; result=main.compute(stale); self.assertEqual((result['verdict'],result['coverage']),(0,0))
     def test_no_lookahead(self):

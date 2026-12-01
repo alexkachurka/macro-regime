@@ -2,11 +2,11 @@
 
 **Live deployment:** [macro-regime-zihs.onrender.com](https://macro-regime-zihs.onrender.com)
 
-Five daily market-risk signals: Brent, US 2Y, VIX/VIX3M, HY OAS, and RSP/SPY breadth (proxy). Condition + Momentum; S&P 500 overlay for context.
+Five daily market-risk signals: Brent, US 2Y, VX1/VX2, HY OAS, and RSP/SPY breadth (proxy). Condition + Momentum; S&P 500 overlay for context.
 
-## VIX momentum
+## VIX futures term structure
 
-Condition retains the five-session VIX and VIX/VIX3M averages and the 20-session ratio change. Momentum compares the latest three-session averages with the three-session averages ending five trading sessions earlier. A decrease of more than 2 VIX points or 0.03 in the ratio is improving; an increase beyond either threshold is deteriorating; opposite directional triggers are mixed, otherwise stable. Momentum does not change the Condition vote or Credit Veto.
+Condition: nearest two unexpired monthly VX futures, using daily Cboe settlements. VX1/VX2 below 0.98 is Risk On, above 1.02 is Risk Off, otherwise neutral. Spot VIX is context only. Momentum compares three-session average ratios five sessions apart, with a ±0.03 deadband. No proxy fallback. Daily sync backfills monthly contracts from 2014 on first run, then updates recent settlements; historical regime coverage before 2014 is insufficient. Missing quotes are not replaced with more distant maturities.
 
 ## Credit Veto
 
@@ -14,7 +14,7 @@ Condition retains the five-session VIX and VIX/VIX3M averages and the 20-session
 - **Risk Off:** ≥3 negative and net ≤−2; simultaneous VIX/HY stress overrides immediately.
 - **Unclear:** otherwise. Switches into Risk On/Off need 5 confirmations; into Unclear, 10. Normal dwell: 10 observed weekdays.
 - **No HY:** four-factor provisional regime (VIX positive, ≥3 positive for Risk On); hatched history and coverage labels. FRED limits ICE OAS to a rolling three years. Optional authorized historical CSV: `HY_CSV_PATH` or `HY_CSV_URL` (date,value; ICE BAMLH0A0HYM2, percent).
-- Retrospective 2024–26 comparison: 20-session downside ≥5% occurred on 7.6% of Risk On observations vs 18.0% outside Risk On (asymmetric confirmation; 29 switches vs 35 previously). Overlapping windows, revised data, short sample; not independent validation. Four-factor fallback was not tested in that comparison.
+- Previous proxy-model retrospective 2024–26 comparison (not validation of the current futures model): 20-session downside ≥5% occurred on 7.6% of Risk On observations vs 18.0% outside Risk On (asymmetric confirmation; 29 switches vs 35 previously). Overlapping windows, revised data, short sample; not independent validation. Four-factor fallback was not tested in that comparison.
 
 ## Run
 

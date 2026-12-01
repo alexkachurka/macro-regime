@@ -1,5 +1,5 @@
 """Macro regime dashboard. Python 3.11+, optional PostgreSQL."""
-import csv, io, json, math, os, sqlite3, threading, time, urllib.request, urllib.parse, sys, base64, hmac
+import csv, io, json, math, os, sqlite3, threading, time, urllib.request, urllib.parse, urllib.error, sys, base64, hmac
 from datetime import date, datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +15,7 @@ load_dotenv(ROOT / '.env.local', override=False)
 load_dotenv(ROOT / '.env', override=False)
 DB = os.getenv('DATABASE_URL')
 SQLITE = os.getenv('SQLITE_PATH', str(ROOT / 'macro.sqlite3'))
-FRED = {'oil':'DCOILBRENTEU','yield':'DGS2','vix':'VIXCLS','vix3m':'VXVCLS','hy':'BAMLH0A0HYM2','sp500':'SP500'}
+FRED = {'oil':'DCOILBRENTEU','yield':'DGS2','vix':'VIXCLS','hy':'BAMLH0A0HYM2','sp500':'SP500'}
 START = '2000-01-01'
 LOCK = threading.Lock()
 NY = ZoneInfo('America/New_York')
@@ -55,7 +55,7 @@ def retry(fn, delays=(2,5)):
 
 def persist(key, rows):
     if not rows: raise ValueError('No valid observations returned')
-    if key in FRED or key in ('rsp','spy','dxy','adline'):
+    if key in FRED or key in ('rsp','spy','dxy','adline','vx_curve'):
         if rows[-1][0]<(date.today()-timedelta(days=7)).isoformat():
             raise ValueError('Source returned stale observations')
     # Retry the same already fetched payload; transactions and upserts are idempotent.
@@ -175,6 +175,73 @@ def dollar_index():
     # Actual ICE USD index, not a different trade-weighted dollar series.
     persist('dxy',yahoo_history('DX-Y.NYB'))
 
+VX_HISTORY_START=date(2014,1,1)
+VX_CDN='https://cdn.cboe.com/data/us/futures/market_statistics/historical_data/VX/'
+
+def add_month(day,n):
+    y,m=divmod(day.year*12+day.month-1+n,12)
+    return date(y,m+1,1)
+
+def vx_nominal_expiry(month):
+    following=add_month(month,1)
+    third_friday=following+timedelta(days=(4-following.weekday())%7+14)
+    return third_friday-timedelta(days=30)
+
+def parse_vx_contract(text,expiry):
+    reader=csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames or not {'Trade Date','Settle'}<=set(reader.fieldnames):
+        raise ValueError('Invalid Cboe VX settlement CSV')
+    out={}
+    for row in reader:
+        try:
+            stamp=row['Trade Date'].strip()
+            try: d=date.fromisoformat(stamp)
+            except ValueError: d=datetime.strptime(stamp,'%m/%d/%Y').date()
+            v=float(row['Settle'])
+            if 0<v<math.inf and d<expiry: out[d]=v
+        except (ValueError,TypeError,AttributeError): continue
+    if not out: raise ValueError('No positive pre-expiry settlements')
+    return out
+
+def vx_contract(month):
+    nominal=vx_nominal_expiry(month)
+    # Monthly expiry moves one business day earlier for exchange holidays.
+    for expiry in (nominal,nominal-timedelta(days=1)):
+        try:
+            return expiry,parse_vx_contract(fetch(VX_CDN+'VX_'+expiry.isoformat()+'.csv'),expiry)
+        except urllib.error.HTTPError as e:
+            if e.code not in (403,404): raise
+    raise ValueError('Monthly VX contract unavailable')
+
+def build_vx_curve(contracts,first,last):
+    # Determine the nearest two unexpired monthly contracts before checking
+    # quotes. Never substitute more distant contracts for missing settlements.
+    expiries=sorted(contracts)
+    days=sorted({d for rows in contracts.values() for d in rows if first<=d<=last})
+    out=[]
+    for d in days:
+        j=bisect_right(expiries,d)
+        if j+1>=len(expiries): continue
+        a=contracts[expiries[j]].get(d); b=contracts[expiries[j+1]].get(d)
+        if a is not None and b is not None and a>0 and b>0:
+            out.append((d.isoformat(),a/b))
+    return out
+
+def sync_vx_curve():
+    with connect() as c:
+        latest=c.execute("SELECT MAX(day) FROM observations WHERE series='vx_curve'").fetchone()[0]
+    last=datetime.now(NY).date()-timedelta(days=1)
+    first=max(VX_HISTORY_START,date.fromisoformat(latest)-timedelta(days=14)) if latest else VX_HISTORY_START
+    month=first.replace(day=1)
+    end=add_month(last.replace(day=1),2)
+    months=[]
+    while month<=end:
+        months.append(month); month=add_month(month,1)
+    contracts=dict(vx_contract(m) for m in months[-3:])
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        contracts.update(pool.map(vx_contract,months[:-3]))
+    persist('vx_curve',build_vx_curve(contracts,first,last))
+
 def actual_breadth():
     url=os.getenv('BREADTH_CSV_URL'); path=os.getenv('BREADTH_CSV_PATH')
     if not url and not path: return
@@ -185,7 +252,7 @@ def sync(only=None):
     if not LOCK.acquire(blocking=False): raise RuntimeError('Sync already running')
     STATE.update(running=True,last_attempt=now())
     jobs={k:(fred,k,v) for k,v in FRED.items()}
-    jobs.update(rsp=(etf,'rsp','rsp'),spy=(etf,'spy','spy'),dxy=(dollar_index,))
+    jobs.update(rsp=(etf,'rsp','rsp'),spy=(etf,'spy','spy'),dxy=(dollar_index,),vx_curve=(sync_vx_curve,))
     if os.getenv('BREADTH_CSV_URL') or os.getenv('BREADTH_CSV_PATH'): jobs['adline']=(actual_breadth,)
     if os.getenv('HY_CSV_URL') or os.getenv('HY_CSV_PATH'): jobs['hy_archive']=(hy_archive,)
     if only is not None: jobs={k:v for k,v in jobs.items() if k in only}
@@ -230,6 +297,14 @@ def momentum(change,threshold,positive_good=False):
     return 'STABLE' if abs(change)<=threshold else 'IMPROVING' if (change>0)==positive_good else 'DETERIORATING'
 
 def signal_details(series, idx, kind, aux):
+    if kind=='vix':
+        value=series[idx][1]
+        score=1 if value<.98 else -1 if value>1.02 else 0
+        why=f'VX1/VX2 {value:.3f}; front-month contango {1/value-1:+.1%}'
+        if not dense(series,idx,8,15):
+            return score,why+'; insufficient momentum history','UNKNOWN'
+        change=average(series,idx,3)-average(series,idx-5,3)
+        return score,why+f'; 5-session momentum (3-day averages) {change:+.3f}',momentum(change,.03)
     if not dense(series,idx,25,42):
         return None,'Insufficient dense daily history (25 observations within 42 days)','UNKNOWN'
     d=series[idx][0]; v=series[idx][1]; base=series[idx-20][1]
@@ -251,23 +326,6 @@ def signal_details(series, idx, kind, aux):
         why=f'5-day yield {avg:.2f}%; 1Y median {med:.2f}%; 20-session change {change*100:+.0f} bp'
         if high: why+='; elevated yields'
         trend=momentum(change,.05)
-    elif kind=='vix':
-        spot=aux.get('vix',{}); recent=[spot.get(day) for day,_ in series[idx-4:idx+1]]; earlier=[spot.get(day) for day,_ in series[idx-24:idx-19]]
-        if any(x is None for x in recent+earlier): return None,'Missing aligned VIX closes','UNKNOWN'
-        level=sum(recent)/5
-        s=-1 if level>=30 or (avg>=1 and level>=20) else 1 if level<20 and avg<.98 and change<=.03 else 0
-        # Keep monthly Condition logic; use non-overlapping three-session means
-        # separated by five sessions for more responsive Momentum.
-        mom_recent=[spot.get(day) for day,_ in series[idx-2:idx+1]]
-        mom_earlier=[spot.get(day) for day,_ in series[idx-7:idx-4]]
-        why=f'5-day VIX {level:.1f}; ratio {avg:.3f}; 20-session ratio {change:+.3f}'
-        if any(x is None for x in mom_recent+mom_earlier):
-            return s,why+'; missing aligned VIX momentum closes','UNKNOWN'
-        mom_delta=sum(mom_recent)/3-sum(mom_earlier)/3
-        mom_change=average(series,idx,3)-average(series,idx-5,3)
-        why+=f'; 5-session momentum (3-day averages): VIX {mom_delta:+.1f}, ratio {mom_change:+.3f}'
-        positive=mom_delta<-2 or mom_change<-.03; negative=mom_delta>2 or mom_change>.03
-        trend='MIXED' if positive and negative else 'IMPROVING' if positive else 'DETERIORATING' if negative else 'STABLE'
     elif kind=='hy':
         s=-1 if avg>=5 or change>.25 else 1 if avg<4 and change<=.10 else 0
         why=f'5-day spread {avg:.2f}%; 20-session change {change*100:+.0f} bp'
@@ -344,14 +402,14 @@ def aggregate_momentum(detail):
 META={
  'oil':{'title':'Brent crude','unit':'USD/bbl','source':'FRED · DCOILBRENTEU (spot)','url':'https://tradingeconomics.com/commodity/brent-crude-oil'},
  'yield':{'title':'US 2-year yield','unit':'%','source':'FRED · DGS2','url':'https://www.cnbc.com/quotes/US2Y'},
- 'vix':{'title':'VIX term structure','unit':'ratio','source':'FRED · VIX / VIX3M (proxy)','url':'https://www.vixcentral.com/'},
+ 'vix':{'title':'VIX futures term structure','unit':'ratio','source':'Cboe · VX1 / VX2 settlements','url':'https://www.vixcentral.com/'},
  'hy':{'title':'High-yield spreads','unit':'%','source':'FRED · BAMLH0A0HYM2','url':'https://fred.stlouisfed.org/series/BAMLH0A0HYM2'},
  'breadth':{'title':'Market breadth','unit':'ratio','source':'RSP / SPY · breadth proxy','url':'https://www.marketinout.com/chart/market.php?breadth=advance-decline-line'}
 }
 RULES={
  'oil':['Price ≤5% above MA200; 20-session change −15% to +5%.','Mixed, expensive but easing, or possible demand shock.','Price >10% above MA200 and rising >5%, or a >15% surge.'],
  'yield':['5-day yield <4.5%, ≤1Y median +25 bp, and 20-session rise ≤5 bp.','Elevated but easing/stable yields, or mixed signals.','Elevated yields rising >10 bp, or any rise >25 bp over 20 sessions.'],
- 'vix':['5-day VIX <20, ratio <0.98, ratio rise ≤0.03 over 20 sessions.','Elevated volatility or mixed signals.','5-day VIX ≥30, or ratio ≥1 with VIX ≥20.'],
+ 'vix':['VX1/VX2 <0.98 (contango).','VX1/VX2 between 0.98 and 1.02 inclusive.','VX1/VX2 >1.02 (backwardation).'],
  'hy':['5-day spread <4%, widening ≤10 bp over 20 sessions.','Intermediate spreads or mixed conditions.','5-day spread ≥5%, or widening >25 bp over 20 sessions.'],
  'proxy':['RSP rises >1% and RSP/SPY rises >0.5% over 20 sessions.','Mixed; includes positive divergence in a falling market.','RSP falls >1% and RSP/SPY falls >0.5%.'],
  'adline':['A/D rises >10% of its 21-session range and index rises >1%.','Mixed; includes positive divergence in a falling market.','A/D falls >10% of its range and index falls >1%.'],
@@ -362,7 +420,7 @@ RULES={
 NOTES={
  'oil':'Brent spot. Momentum: 10-session change in five-day averages; falling >3% improves inflation pressure, rising >3% deteriorates. A >15% monthly fall remains a potential demand warning in Condition, not automatic negative Momentum.',
  'yield':'4.5% cap and 1Y median are heuristics, not neutral Fed rate estimates. Momentum: ±5 bp. Falling yields can also signal recession.',
- 'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Condition uses five-session averages and the 20-session ratio change. Momentum compares three-session averages five trading sessions apart: VIX (±2 points) and ratio (±0.03); opposing signals are Mixed.',
+ 'vix':'Nearest two unexpired monthly VIX futures, daily Cboe settlements; spot VIX is context only. Momentum: change in three-session average ratio over five sessions, ±0.03. Historical futures coverage starts in 2014; no spot proxy fallback.',
  'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates. FRED limits ICE OAS history to three years; missing periods are excluded, not imputed.',
  'proxy':'Relative performance proxy, not actual A/D line. Momentum: RSP/SPY change ±0.5%.',
  'adline':'Actual A/D line requires authorized daily data. Momentum threshold: 10% of its 21-session range.',
@@ -398,7 +456,7 @@ def context_chart(rows,kind):
 
 def compute(raw):
     actual=bool(raw.get('adline')); bkind='adline' if actual else 'proxy'
-    series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':ratio(raw.get('vix',[]),raw.get('vix3m',[])),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
+    series={'oil':raw.get('oil',[]),'yield':raw.get('yield',[]),'vix':raw.get('vx_curve',[]),'hy':raw.get('hy',[]),'breadth':raw.get('adline',[]) if actual else ratio(raw.get('rsp',[]),raw.get('spy',[]))}
     # Use SPY before the S&P 500 series is available; never splice price levels.
     benchmark=raw.get('sp500') or raw.get('spy',[])
     aux={'benchmark':([x[0] for x in benchmark],[x[1] for x in benchmark]),'benchmark_alt':([x[0] for x in raw.get('spy',[])],[x[1] for x in raw.get('spy',[])]),'vix':dict(raw.get('vix',[])),'rsp':dict(raw.get('rsp',[]))}
@@ -571,12 +629,21 @@ def bootstrap_dxy():
 def scheduler():
     completed=None
     bootstrapped=False
+    vx_bootstrapped=False
     initialized=False
     while True:
         try:
             if not initialized:
                 init()
                 initialized=True
+            # Deployments after today's completed sync still need the new feed.
+            if not vx_bootstrapped:
+                with connect() as c:
+                    missing=c.execute("SELECT MAX(day) FROM observations WHERE series='vx_curve'").fetchone()[0] is None
+                if missing:
+                    errors=sync({'vx_curve'})
+                    print('VX curve bootstrap:',json.dumps(errors),flush=True)
+                vx_bootstrapped=True
             day=due_day()
             if completed!=day and run_daily():
                 completed=day

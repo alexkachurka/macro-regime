@@ -4,6 +4,10 @@
 
 Five daily market-risk signals: Brent, US 2Y, VIX/VIX3M, HY OAS, and RSP/SPY breadth (proxy). Condition + Momentum; S&P 500 overlay for context.
 
+## VIX momentum
+
+Condition retains the five-session VIX and VIX/VIX3M averages and the 20-session ratio change. Momentum compares the latest three-session averages with the three-session averages ending five trading sessions earlier. A decrease of more than 2 VIX points or 0.03 in the ratio is improving; an increase beyond either threshold is deteriorating; opposite directional triggers are mixed, otherwise stable. Momentum does not change the Condition vote or Credit Veto.
+
 ## Credit Veto
 
 - **Risk On:** VIX and HY positive, ≥3 positive, ≤1 negative, ≥4 available.

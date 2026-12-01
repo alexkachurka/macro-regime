@@ -254,10 +254,19 @@ def signal_details(series, idx, kind, aux):
     elif kind=='vix':
         spot=aux.get('vix',{}); recent=[spot.get(day) for day,_ in series[idx-4:idx+1]]; earlier=[spot.get(day) for day,_ in series[idx-24:idx-19]]
         if any(x is None for x in recent+earlier): return None,'Missing aligned VIX closes','UNKNOWN'
-        level=sum(recent)/5; delta=level-sum(earlier)/5
+        level=sum(recent)/5
         s=-1 if level>=30 or (avg>=1 and level>=20) else 1 if level<20 and avg<.98 and change<=.03 else 0
-        why=f'5-day VIX {level:.1f}; ratio {avg:.3f}; 20-session VIX {delta:+.1f}, ratio {change:+.3f}'
-        positive=delta<-2 or change<-.03; negative=delta>2 or change>.03
+        # Keep monthly Condition logic; use non-overlapping three-session means
+        # separated by five sessions for more responsive Momentum.
+        mom_recent=[spot.get(day) for day,_ in series[idx-2:idx+1]]
+        mom_earlier=[spot.get(day) for day,_ in series[idx-7:idx-4]]
+        why=f'5-day VIX {level:.1f}; ratio {avg:.3f}; 20-session ratio {change:+.3f}'
+        if any(x is None for x in mom_recent+mom_earlier):
+            return s,why+'; missing aligned VIX momentum closes','UNKNOWN'
+        mom_delta=sum(mom_recent)/3-sum(mom_earlier)/3
+        mom_change=average(series,idx,3)-average(series,idx-5,3)
+        why+=f'; 5-session momentum (3-day averages): VIX {mom_delta:+.1f}, ratio {mom_change:+.3f}'
+        positive=mom_delta<-2 or mom_change<-.03; negative=mom_delta>2 or mom_change>.03
         trend='MIXED' if positive and negative else 'IMPROVING' if positive else 'DETERIORATING' if negative else 'STABLE'
     elif kind=='hy':
         s=-1 if avg>=5 or change>.25 else 1 if avg<4 and change<=.10 else 0
@@ -353,7 +362,7 @@ RULES={
 NOTES={
  'oil':'Brent spot. Momentum: 10-session change in five-day averages; falling >3% improves inflation pressure, rising >3% deteriorates. A >15% monthly fall remains a potential demand warning in Condition, not automatic negative Momentum.',
  'yield':'4.5% cap and 1Y median are heuristics, not neutral Fed rate estimates. Momentum: ±5 bp. Falling yields can also signal recession.',
- 'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Momentum combines changes in VIX (±2 points) and ratio (±0.03).',
+ 'vix':'VIX/VIX3M is an implied-volatility tenor proxy, not futures. Condition uses five-session averages and the 20-session ratio change. Momentum compares three-session averages five trading sessions apart: VIX (±2 points) and ratio (±0.03); opposing signals are Mixed.',
  'hy':'Momentum: narrowing >10 bp improves, widening >10 bp deteriorates. FRED limits ICE OAS history to three years; missing periods are excluded, not imputed.',
  'proxy':'Relative performance proxy, not actual A/D line. Momentum: RSP/SPY change ±0.5%.',
  'adline':'Actual A/D line requires authorized daily data. Momentum threshold: 10% of its 21-session range.',

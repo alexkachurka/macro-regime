@@ -21,6 +21,28 @@ class Tests(unittest.TestCase):
         sparse=[[str(date.today()-timedelta(days=14*(24-i))),100.] for i in range(25)]
         self.assertIsNone(main.signal_details(sparse,24,'hy',{})[0])
         self.assertEqual(main.compute({'vix':[[days[-1],23.45]]})['vix_spot']['value'],23.45)
+    def test_vix_short_momentum_preserves_condition(self):
+        days=[(date(2026,11,27)-timedelta(days=i)).isoformat() for i in range(40,-1,-1) if (date(2026,11,27)-timedelta(days=i)).weekday()<5]
+        def signal(recent, prior, recent_ratio, prior_ratio):
+            spot=dict.fromkeys(days,17.)
+            ratios=dict.fromkeys(days,.90)
+            for d in days[-8:-5]:
+                spot[d]=prior
+                ratios[d]=prior_ratio
+            for d in days[-5:]:
+                spot[d]=recent
+                ratios[d]=recent_ratio
+            return main.signal_details([[d,ratios[d]] for d in days],len(days)-1,'vix',{'vix':spot})
+        # Volatility is still elevated despite improving short-term momentum.
+        score,why,trend=signal(25.,35.,1.04,1.12)
+        self.assertEqual((score,trend),(-1,'IMPROVING'))
+        self.assertIn('5-session momentum (3-day averages)',why)
+        self.assertEqual(signal(35.,25.,1.12,1.04)[::2],(-1,'DETERIORATING'))
+        self.assertEqual(signal(25.,35.,1.12,1.04)[::2],(-1,'MIXED'))
+        self.assertEqual(signal(25.,25.,1.04,1.04)[::2],(-1,'STABLE'))
+        # Monthly ratio increase still prevents Risk On even when momentum improves.
+        self.assertEqual(signal(17.,25.,.95,1.10)[::2],(0,'IMPROVING'))
+
     def test_daily_quality_and_oil_momentum(self):
         end=date.today()
         days=[(end-timedelta(days=i)).isoformat() for i in range(365,-1,-1) if (end-timedelta(days=i)).weekday()<5]
